@@ -35,7 +35,7 @@ window.nodeDevicesPaint = async node => {
   } catch { /* A fresh inspection remains available when no cache can be read. */ }
   if (!ptBody(node, key) || PT.sequence[key] !== sequence) return;
   body.innerHTML = `${UI.lead("PCI devices, such as a GPU, network card or HBA, and USB devices that this host can give to its VMs.")}
-    ${UI.actions(UI.button("Look at its devices", `nodeDevicesLook(${jsArg(node)})`, { attrs: 'data-need="admin"' }))}`;
+    <div class="pt-actions">${UI.button("Look at its devices", `nodeDevicesLook(${jsArg(node)})`, { attrs: 'data-need="admin"' })}</div>`;
   if (window.applyRole) applyRole();
 };
 
@@ -54,7 +54,7 @@ window.nodeDevicesLook = async node => {
     if (!ptBody(node, key) || PT.sequence[key] !== sequence) return;
     if (PT.facts[key]) nodeDevicesRender(node, PT.facts[key], error.message, key);
     else body.innerHTML = UI.callout("bad", "The host's devices could not be read.", esc(error.message)) +
-      UI.actions(UI.button("Try again", `nodeDevicesLook(${jsArg(node)})`, { attrs: 'data-need="admin"' }));
+      `<div class="pt-actions">${UI.button("Try again", `nodeDevicesLook(${jsArg(node)})`, { attrs: 'data-need="admin"' })}</div>`;
   }
 };
 function ptGroup(facts, row) {
@@ -76,21 +76,22 @@ function nodeDevicesRender(node, f, error = "", key = ptKey(node)) {
     if (!r.offered) return `<span class="dim xs">${(r.class || "").startsWith("0604") ? "Stays with the host" : "Not offered separately"}</span>`;
     if (r.vfio || r.listed) return UI.button("Return to host", `ptPci(${jsArg(node)},${jsArg(r.address)},false)`, { attrs: 'data-need="admin"' });
     const blocked = ptGroup(f, r).filter(x => !(x.class || "").startsWith("0604") && x.problems?.length);
-    const why = !f.iommu ? "IOMMU is off" : blocked.map(x => `${x.name || x.address}: ${x.problems.join("; ")}`).join("; ");
+    const why = !f.iommu ? "IOMMU is off" : blocked.map(x => x === r ? x.problems.join("; ") : `${x.name || x.address}: ${x.problems.join("; ")}`).join("; ");
     return why ? `<span class="dim xs">${esc(why)}</span>`
       : UI.button("Give to VMs", `ptPci(${jsArg(node)},${jsArg(r.address)},true)`, { attrs: 'data-need="admin"' });
   };
-  const action = r => UI.actions(handoff(r) + ((r.class || "").startsWith("03")
-    ? UI.button("Capture vBIOS", `ptCaptureVbios(${jsArg(node)},${jsArg(r.address)},this)`, { attrs: 'data-need="admin"' }) : ""));
+  const action = r => `<div class="pt-actions">${handoff(r)}${(r.class || "").startsWith("03")
+    ? UI.button("Capture vBIOS", `ptCaptureVbios(${jsArg(node)},${jsArg(r.address)},this)`, { attrs: 'data-need="admin"' }) : ""}</div>`;
   const row = r => [`<b>${esc(r.name)}</b><div class="dim xs mono">${esc(r.address)}${r.class_name ? ` · ${esc(r.class_name)}` : ""}${r.boot_vga ? " · start-up display" : ""}</div>`, state(r), action(r)];
   const group = rows => {
     const id = rows[0].group;
     const moving = rows.filter(r => !(r.class || "").startsWith("0604"));
     const bridges = rows.length - moving.length;
     const text = f.harvester ? "Harvester manages each device claim. Check this group before assigning its devices to VMs."
-      : `${moving.length} device${moving.length === 1 ? "" : "s"} move together when any device in this group is given to VMs.${bridges ? ` ${bridges} PCI bridge${bridges === 1 ? " stays" : "s stay"} with the host.` : ""}`;
+      : [moving.length > 1 ? `${moving.length} devices move together when any device in this group is given to VMs.` : "",
+        bridges ? `${bridges} PCI bridge${bridges === 1 ? " stays" : "s stay"} with the host.` : ""].filter(Boolean).join(" ");
     return UI.section(`${id == null || id === "" ? "No IOMMU group reported" : `IOMMU group ${id}`} · ${rows.length} device${rows.length === 1 ? "" : "s"}`,
-      `<p class="dim small">${esc(text)}</p>` + UI.table([{ label: "Device" }, { label: "Now" }, { label: "" }], rows.map(row)));
+      (text ? `<p class="dim small">${esc(text)}</p>` : "") + UI.table([{ label: "Device" }, { label: "Now" }, { label: "Availability and actions" }], rows.map(row)));
   };
   const visible = [...groups.values()].filter(rows => rows.some(r => r.offered));
   const other = [...groups.values()].filter(rows => !rows.some(r => r.offered));

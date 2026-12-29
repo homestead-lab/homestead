@@ -16,6 +16,7 @@ import re
 import urllib.error
 
 import homestead_api_keys as API_KEYS
+from homestead_hp_power import SETTINGS as HP_POWER_SETTINGS
 import homestead_routes as MODULE_ROUTES
 
 VERSION = "1"
@@ -53,11 +54,25 @@ def _vm(v):
             "cores": v.get("cores"), "memory": v.get("memory") or "", "os": v.get("os") or ""}
 
 
+def _hp_power(n):
+    """Report the fixed power controls only, never arbitrary firmware data."""
+    hp = (n.get("temps") or {}).get("hp_power")
+    if not isinstance(hp, dict) or not isinstance(hp.get("settings"), dict):
+        return None
+    settings = {key: hp["settings"][key] for key in HP_POWER_SETTINGS
+                if hp["settings"].get(key) in ("Enable", "Disable")}
+    if not settings:
+        return None
+    return {"settings": settings, "editable": bool(hp.get("editable") is True and n.get("uid")
+            and n.get("boot_id") and n.get("status") == "Ready" and n.get("schedulable", True))}
+
+
 def _node(n):
     return {"name": n["name"], "ready": n.get("status") == "Ready", "schedulable": bool(n.get("schedulable", True)),
             "roles": list(n.get("roles") or []), "cpu_percent": n.get("cpu_pct"), "memory_percent": n.get("mem_pct"),
             "memory_used_gb": n.get("mem_used_gb"), "memory_total_gb": n.get("mem_cap_gb"),
-            "pods": n.get("pods"), "vms": n.get("vms"), "os": n.get("os") or "", "kernel": n.get("kernel") or ""}
+            "pods": n.get("pods"), "vms": n.get("vms"), "os": n.get("os") or "", "kernel": n.get("kernel") or "",
+            "hp_power": _hp_power(n)}
 
 
 def _alert(a):
@@ -169,7 +184,11 @@ SCHEMAS = {
                     "alerts": _obj({"active": I, "critical": I})}),
     "Node": _obj({"name": S, "ready": B, "schedulable": B, "roles": {"type": "array", "items": S},
                   "cpu_percent": NULLABLE(N), "memory_percent": NULLABLE(N), "memory_used_gb": NULLABLE(N),
-                  "memory_total_gb": NULLABLE(N), "pods": NULLABLE(I), "vms": NULLABLE(I), "os": S, "kernel": S}),
+                  "memory_total_gb": NULLABLE(N), "pods": NULLABLE(I), "vms": NULLABLE(I), "os": S, "kernel": S,
+                  "hp_power": NULLABLE(_obj({"editable": B, "settings": {
+                      "type": "object", "additionalProperties": False,
+                      "properties": {key: {"type": "string", "enum": ["Enable", "Disable"]} for key in HP_POWER_SETTINGS}
+                  }}))}),
     "Container": _obj({"namespace": S, "name": S,
                        "state": {"type": "string", "enum": ["running", "starting", "failing", "stopped"]},
                        "ready": I, "desired": I, "images": {"type": "array", "items": S},

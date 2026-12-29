@@ -26,6 +26,28 @@ test("Hardware opens on the chosen host and only exposes supported, editable BIO
   assert.doesNotMatch(c.hpPowerCard({...n,status:"NotReady"}), /reviewHpPower/);
 });
 
+test("a late probe fills Hardware only for the same host and boot and refreshes role checks", () => {
+  const {c} = setup(), slot = {}, n = {...NODE, uid:"u", boot_id:"b", status:"Ready"};
+  c.nodeRemember(n);
+  c.$ = id => id === "#nodeHpPower" ? slot : null;
+  let roles = 0;
+  c.applyRole = () => roles++;
+  c.paintPart = (target, html) => {target.innerHTML = html;};
+  const probe = {...n, temps:{hp_power:{editable:true, settings:{"SATA Power Management":"Enable"}}}};
+  c.refreshHpPower({...probe, uid:"other"});
+  c.refreshHpPower({...probe, boot_id:"other"});
+  assert.equal(roles, 0);
+  c.refreshHpPower(probe);
+  assert.match(slot.innerHTML, /HP BIOS power settings/);
+  assert.match(slot.innerHTML, /reviewHpPower/);
+  c.refreshHpPower(probe);
+  assert.equal(roles, 1);
+  c.refreshHpPower({...probe, schedulable:false});
+  assert.doesNotMatch(slot.innerHTML, /reviewHpPower/);
+  c.refreshHpPower(n);
+  assert.equal(slot.innerHTML, "");
+});
+
 test("only a matching firmware readback updates the displayed value and next review", async () => {
   for (const node of ["other", "k2"]) {
     const {c} = setup(), setting = "SATA Power Management";

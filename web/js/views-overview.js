@@ -840,6 +840,18 @@ function hpPowerCard(n) {
     : "View only. Use HP BIOS Setup on this host to make changes.")}${rows}</div>`;
 }
 
+// The node probe can restart after the page opens. Refresh just this card,
+// preserving the inspected device list, focus and any review in progress.
+function refreshHpPower(n) {
+  const slot = $("#nodeHpPower"), previous = NODE_PICK.node.get(n.name);
+  if (!slot || !previous || previous.uid !== n.uid || previous.boot_id !== n.boot_id) return;
+  const html = hpPowerCard(n);
+  if (html === hpPowerCard(previous)) return;
+  nodeRemember(n);
+  paintPart(slot, html);
+  window.applyRole?.();
+}
+
 let hpChange = null;
 window.reviewHpPower = (node, setting) => {
   const n = NODE_PICK.node.get(node), hp = n?.temps?.hp_power;
@@ -939,9 +951,12 @@ window.nodeMoveSelected = name => { const s = NODE_PICK.picked.get(name); if (!s
 async function nodePage(name) {
   const [n] = await Promise.all([api("/api/node?name=" + encodeURIComponent(name)), loadHardwareFeatures()]);
   const summary = nodePageSummary(n);
-  // A refresh keeps the page as it is - its sections read their own data -
-  // and only the summary line moves.
-  if (STATE.busy && $("#nodePage")?.dataset.node === name) { const line = $("#nodeSummary"); if (line) line.innerHTML = summary; return; }
+  if (STATE.busy && $("#nodePage")?.dataset.node === name) {
+    const line = $("#nodeSummary");
+    if (line) line.innerHTML = summary;
+    refreshHpPower(n);
+    return;
+  }
   const i = n.info || {};
   const row = (l, v) => `<div class="drow"><div class="dl">${l}</div><div class="dv mono">${v}</div></div>`;
   const disks = (n.temps && n.temps.disks) || [];
@@ -994,7 +1009,7 @@ async function nodePage(name) {
     ["hardware", "Hardware", esc([hwNames.join(", "), nodeTemp(n).value != null ? `${nodeTemp(n).label} ${nodeTemp(n).text}` : ""].filter(Boolean).join(" · ") || "none defined"), `
       <div class="card flat">${UI.moduleHeader(`Hardware for apps`, `Devices that apps can use on this host, checked before an app moves or starts`, `<button class="btn sm" data-need="admin" onclick="hardwareEdit(${esc(JSON.stringify(n))})">Define</button>`)}
         <div>${hardwareTags(hw) || '<span class="dim xs">No hardware is set up.</span>'}</div></div>
-      ${powerCard}
+      <div id="nodeHpPower">${powerCard}</div>
       <div class="card flat" id="nodeDevices"><div class="ctitle">Devices for VMs</div><div class="csub">PCI and USB devices this host can give to its virtual machines</div>
         <div class="pt-body" style="margin-top:10px"></div></div>
       <div class="card flat"><div class="ctitle">Temperatures</div>
