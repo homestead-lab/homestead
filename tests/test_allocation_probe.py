@@ -8,6 +8,7 @@ import time
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,8 +16,12 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "server/probe"))
 import homestead_allocation_auth as auth
 import homestead_allocation_probe as probe
+import homestead_kube as K
 import homestead_probe
 import allocation_http as helper
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes.kube import Kube
+from rebind import keep, keep_bound
 
 KEY = "ab" * 32
 BOOT = "12345678-1234-1234-1234-123456789abc"
@@ -268,3 +273,167 @@ class AllocationConfigurationTests(unittest.TestCase):
         self.assertEqual(["test", "test", "replace"], [op["op"] for op in operations])
         self.assertTrue(operations[-1]["path"].endswith("/image"))
         self.assertEqual("ghcr.io/homestead-lab/homestead:9.9.9", operations[-1]["value"])
+
+
+class HomesteadStartTests(unittest.TestCase):
+    """What a start of Homestead does to VM placement checks turned on in
+    Settings (#1896): homestead_probe brings the pod spec up to date, then
+    homestead_allocation_probe the helper's image."""
+    DS = "/apis/apps/v1/namespaces/lab/daemonsets/homestead-nodeprobe"
+    CM = "/api/v1/namespaces/lab/configmaps/homestead-nodeprobe"
+
+    def setUp(self):
+        self.kube = self.enterContext(Kube())
+        keep_bound(self, homestead_probe, probe, homestead_probe.NAMES)
+        keep(self, homestead_probe, ("LAST", "ACCOUNT"))
+        homestead_probe.LAST, homestead_probe.ACCOUNT = {}, [None]
+        homestead_probe.bind(K.kget, K.ksend, "lab", lambda: b"k" * 32)
+        self.capacity = {"blocked": False, "blockers": [], "warnings": [], "fingerprint": "capacity-1"}
+        self.running("2.8.49")
+        homestead_probe.install("2.8.49")
+
+    def running(self, version):
+        probe.bind(K.kget, K.ksend, "lab", lambda obj, template: self.capacity, version=version)
+
+    def edit(self, change):
+        """Change the DaemonSet as someone with kubectl would."""
+        ds = self.kube.object(self.DS)
+        change(ds["spec"]["template"]["spec"])
+        self.kube.add(ds)
+
+    def rolled_out(self, ready=3):
+        ds = self.kube.object(self.DS)
+        ds["metadata"].setdefault("generation", 1)
+        ds["status"] = {"observedGeneration": ds["metadata"]["generation"], "numberReady": ready, "desiredNumberScheduled": 3}
+        self.kube.add(ds)
+
+    def save(self, enabled, **more):
+        shown = self.settings()
+        probe.ROUTES["POST", "/api/node/probe/allocation"][1](SimpleNamespace(body={
+            "enabled": enabled, "uid": shown["uid"], "resource_version": shown["resource_version"],
+            "directory": "/var/lib/kubelet/pod-resources", "acknowledge_host_access": True, **more}))
+        self.rolled_out()
+
+    def settings(self):
+        return probe.ROUTES["GET", "/api/node/probe/allocation"][1](SimpleNamespace())
+
+    def start(self, version, ready=3):
+        """One start of Homestead, which looks at the helper with this many of
+        the 3 probe pods ready. Returns the writes it made; the helper's
+        answer is in self.answer."""
+        before = len(self.kube.writes)
+        self.running(version)
+        homestead_probe.reconcile(version)
+        self.rolled_out(ready)
+        self.answer = probe.reconcile(version)["state"]
+        self.rolled_out(ready)
+        return self.kube.writes[before:]
+
+    def spec(self):
+        return self.kube.object(self.DS)["spec"]["template"]["spec"]
+
+    def helper_parts(self):
+        spec = self.spec()
+        return ([row for row in spec["containers"] if row["name"] == probe.CONTAINER],
+                [row for row in spec["volumes"] if row["name"] in probe.VOLUMES])
+
+    def test_a_restart_of_the_same_release_keeps_the_checks_on_and_writes_nothing(self):
+        self.save(True)
+        before = self.spec()
+        self.assertEqual([], self.start("2.8.49"), "a write would restart the probe on every host")
+        self.assertEqual(before, self.spec())
+        self.assertTrue(self.settings()["enabled"])
+
+    def test_an_update_keeps_the_checks_and_what_a_person_added_and_brings_the_rest_up_to_date(self):
+        def older(spec):
+            # A probe from before the watchdog, with additions of a person's own.
+            spec["containers"][0]["image"] = "python:3.12-alpine"
+            spec["containers"][0]["volumeMounts"] = [m for m in spec["containers"][0]["volumeMounts"] if m["name"] != "state"]
+            spec["volumes"] = [v for v in spec["volumes"] if v["name"] != "state"] + [{"name": "extra", "emptyDir": {}}]
+            spec["initContainers"] = [{"name": "wait", "image": "registry.example.com/wait:1",
+                                       "volumeMounts": [{"name": "extra", "mountPath": "/extra"}]}]
+            spec["nodeSelector"] = {"kubernetes.io/os": "linux"}
+        self.edit(older)
+        scripts = self.kube.object(self.CM)
+        scripts["data"]["probe.py"] = "print(0)"
+        self.kube.add(scripts)
+        self.save(True)
+        before, (_, volumes) = self.spec(), self.helper_parts()
+
+        self.start("2.8.50")
+
+        spec = self.spec()
+        self.assertEqual(["probe", "smart", "allocation"], [c["name"] for c in spec["containers"]])
+        self.assertEqual(["ghcr.io/homestead-lab/homestead:2.8.50"] * 3, [c["image"] for c in spec["containers"]])
+        self.assertEqual({**before["containers"][2], "image": "ghcr.io/homestead-lab/homestead:2.8.50"}, spec["containers"][2])
+        self.assertEqual(volumes, self.helper_parts()[1])
+        self.assertIn("state", [m["name"] for m in spec["containers"][0]["volumeMounts"]])
+        self.assertEqual(1, [v["name"] for v in spec["volumes"]].count("state"))
+        self.assertIn({"name": "extra", "emptyDir": {}}, spec["volumes"], "the init container mounts it")
+        self.assertEqual(before["initContainers"], spec["initContainers"])
+        self.assertEqual({"kubernetes.io/os": "linux"}, spec["nodeSelector"])
+        self.assertTrue(self.settings()["enabled"])
+        self.assertEqual([], self.start("2.8.50"), "up to date, so the next start restarts nothing")
+
+    def test_turned_off_after_a_restart_they_stay_off(self):
+        self.save(True)
+        self.start("2.8.49")
+        self.assertTrue(self.settings()["enabled"])
+        self.save(False)
+        self.assertEqual(([], []), self.helper_parts())
+        self.assertEqual([], self.start("2.8.49"))
+        self.start("2.8.50")
+        self.assertEqual(([], []), self.helper_parts())
+        self.assertFalse(self.settings()["enabled"])
+
+    def test_a_probe_on_a_custom_image_is_still_left_as_it_is_with_the_checks_on(self):
+        self.save(True)
+        self.start("2.8.49")
+        self.edit(lambda spec: spec["containers"][0].update(image="registry.example.com/my-probe:1"))
+        before = self.spec()
+        self.start("2.8.50")
+        spec = self.spec()
+        self.assertEqual(before["containers"][:2], spec["containers"][:2])
+        self.assertEqual(before["volumes"], spec["volumes"])
+        self.assertTrue(self.settings()["enabled"])
+
+    def assert_on_with_the_old_helper(self, before):
+        """The checks are on with all their parts, on 2.8.49's helper, and
+        the dialog says that its update is still to come."""
+        self.assertEqual(before, self.helper_parts())
+        self.assertEqual("ghcr.io/homestead-lab/homestead:2.8.49", before[0][0]["image"])
+        self.assertEqual("ghcr.io/homestead-lab/homestead:2.8.50", self.spec()["containers"][0]["image"])
+        shown = self.settings()
+        self.assertTrue(shown["enabled"])
+        self.assertIn("Helper update pending", shown["detail"])
+
+    def test_an_update_whose_rollout_is_not_finished_keeps_the_checks_on_the_old_helper_until_the_next_start(self):
+        self.save(True)
+        before = self.helper_parts()
+        self.start("2.8.50", ready=2)
+        self.assertEqual("waiting", self.answer)
+        self.assert_on_with_the_old_helper(before)
+
+        self.start("2.8.50")
+
+        self.assertEqual("updated", self.answer)
+        (helper,), volumes = self.helper_parts()
+        self.assertEqual({**before[0][0], "image": "ghcr.io/homestead-lab/homestead:2.8.50"}, helper)
+        self.assertEqual(before[1], volumes)
+        self.assertNotIn("pending", self.settings()["detail"])
+
+    def test_an_update_with_a_capacity_warning_keeps_the_checks_on_the_old_helper_until_a_person_accepts_it(self):
+        self.save(True)
+        before = self.helper_parts()
+        self.capacity["warnings"] = ["RAM high"]
+        self.start("2.8.50")
+        self.assertEqual("review", self.answer)
+        self.assert_on_with_the_old_helper(before)
+        self.assertEqual(["RAM high"], self.settings()["capacity"]["warnings"])
+        self.assertEqual([], self.start("2.8.50"), "the warning is still there, so another start changes nothing")
+        self.assert_on_with_the_old_helper(before)
+
+        self.save(True, confirm_capacity=True, capacity_review="capacity-1")
+
+        self.assertEqual("ghcr.io/homestead-lab/homestead:2.8.50", self.helper_parts()[0][0]["image"])
+        self.assertNotIn("pending", self.settings()["detail"])
