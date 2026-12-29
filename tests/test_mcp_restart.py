@@ -91,6 +91,38 @@ class RestartTests(M.Base):
         self.assertTrue(self.call("restart_host", args, self.key)["isError"])
         self.send.assert_not_called()
 
+    def test_separate_local_consent_bound_to_review_and_checked_at_execution(self):
+        self.key.update(unattended=True, owner_role="admin")
+        rows = self.plan["maintenance"]["local_storage"]
+        rows.extend([dict(pod="lab/app", kind="emptyDir (deleted by drain)", source="scratch"),
+                     dict(pod="lab/app", kind="host-local path (not moved)", source="/dev/dri"),
+                     dict(pod="longhorn-system/im", kind="host-local path (not moved)", source="/", instance_manager=True)])
+        self.assertEqual(3, len(self.preview()["local_effects"]))
+        args = self.args()
+        self.assertTrue(self.call("restart_host", args, self.key)["isError"])
+        args["accept_local_effects"] = True
+        self.assertTrue(self.call("restart_host", dict(args, accept_reduced_redundancy=False), self.key)["isError"])
+        rows[1]["source"] = "/dev/bus/usb"
+        self.assertTrue(self.call("restart_host", args, self.key)["isError"])
+        self.send.assert_not_called()
+        fresh = {**self.args(), "accept_local_effects": True}
+        self.assertEqual("op1", self.call("restart_host", fresh, self.key)["structuredContent"]["job"]["id"])
+        self.send.assert_called_once()
+
+    def test_persistent_storage_and_unknown_drivers_never_get_a_token(self):
+        for kind, path in [("host-local path (not moved)", "/"), ("host-local path (not moved)", "/dev/dri/../sda"),
+                           ("host-local PVC", "data"), ("external PVC (availability unverified)", "other")]:
+            self.plan["maintenance"]["local_storage"] = [{"pod": "lab/app", "source": path, "kind":kind}]
+            result = self.preview()
+            self.assertNotIn("review_token", result)
+            self.assertIn("lab/app", result["blockers"][0])
+
+    def test_drain_blocker_is_named(self):
+        self.plan["drain_blockers"] = [{"what":"One orphan record for lab/media"}]
+        result = self.preview()
+        self.assertNotIn("review_token", result)
+        self.assertIn("One orphan record for lab/media", result["blockers"])
+
     def test_fail_closed(self):
         engines = self.objects[GUARD.SHARES.LH + "engines"]["items"]
         engines.append({"status": {"purgeStatus": {"a": {"isPurging": True}}}})

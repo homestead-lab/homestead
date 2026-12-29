@@ -1370,7 +1370,8 @@ def _send_power(request):
     if b.get("review_token") != power_plan["review_token"]:
         return ROUTER.Reply(409, {"error": "The effect on the host changed. Review the plan again.", "plan": power_plan})
     if "managed_review" in b:
-        facts = MANAGED.validate(power_plan, kget, b["managed_review"], b.get("allow_data_risk"))
+        facts = MANAGED.validate(power_plan, kget, b["managed_review"], b.get("accept_reduced_redundancy"),
+                                 b.get("accept_local_effects"))
         if b.get("choices") != {item: "move" for item in facts["move"]}:
             raise ValueError("The workloads changed. Review the restart again.")
         power_plan["managed_restart"] = True
