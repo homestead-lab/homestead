@@ -12,6 +12,54 @@ function setup() {
 }
 const NODE = { name: "k2", workloads: ["ha", "plex"], workload_ids: ["lab/ha", "media/plex"] };
 
+test("Hardware opens on the chosen host and only exposes supported, editable BIOS controls", () => {
+  const {c} = setup();
+  c.go = (view, {params}) => assert.deepEqual([view, params.node, params.section], ["nodes", "k2", "hardware"]);
+  c.openHostHardware("k2");
+  const n = {...NODE, uid:"u", boot_id:"b", status:"Ready"};
+  assert.equal(c.hpPowerCard(n), "");
+  n.temps = {hp_power:{settings:{"Runtime Power Management":"Enable","Secure Boot":"Disable"}}};
+  assert.doesNotMatch(c.hpPowerCard(n), /Secure Boot|reviewHpPower/);
+  n.temps.hp_power.editable = true;
+  assert.match(c.hpPowerCard(n), /data-need="admin".*reviewHpPower/);
+  assert.doesNotMatch(c.hpPowerCard({...n,schedulable:false}), /reviewHpPower/);
+  assert.doesNotMatch(c.hpPowerCard({...n,status:"NotReady"}), /reviewHpPower/);
+});
+
+test("only a matching firmware readback updates the displayed value and next review", async () => {
+  for (const node of ["other", "k2"]) {
+    const {c} = setup(), setting = "SATA Power Management";
+    const settings = {[setting]:"Enable"}, state = {}, button = {};
+    c.nodeRemember({...NODE,uid:"u",boot_id:"b",status:"Ready",temps:{hp_power:{editable:true,settings}}});
+    const confirm = {value:"wrong",dataset:{typedExpect:"k2"}};
+    c.$ = id => id === "#hpSave" ? button : id === "#hpConfirm" ? confirm : id === "#nodePage" ? {dataset:{node:"k2"}} : state;
+    c.modal = c.closeModal = () => {};
+    const sent = [];
+    c.api = async (_, opts) => {
+      const body = JSON.parse(opts.body);
+      sent.push(body);
+      return {saved:true,node,setting,value:body.value};
+    };
+    c.reviewHpPower("k2", setting);
+    await c.saveHpPower();
+    assert.equal(sent.length, 0);
+    confirm.value = "k2";
+    await Promise.all([c.saveHpPower(), c.saveHpPower()]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].old, "Enable");
+    if (node === "other") {
+      assert.equal(settings[setting], "Enable");
+      assert.equal(state.innerHTML, undefined);
+    } else {
+      assert.match(state.innerHTML, /Disabled/);
+      c.reviewHpPower("k2", setting);
+      await c.saveHpPower();
+      assert.equal(sent[1].old, "Disable");
+      assert.equal(sent[1].value, "Enable");
+    }
+  }
+});
+
 test("chips move one at a time until Select is on", () => {
   const t = setup();
   const card = t.c.nodeWorkloadChips(NODE);

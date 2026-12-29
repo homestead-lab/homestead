@@ -2332,6 +2332,7 @@ div.ipam-line.dim{display:block}
 .host-open{padding:0;color:var(--tx);font-weight:680;text-align:left}
 .host-verdict .ui-callout{margin:0}
 .host-verdict-reading{padding:8px 0}
+#restartReady:not(:empty){margin-bottom:12px}
 .host-actions .actionbar{flex-wrap:wrap}
 /* The cards on one line share their rows (a subgrid), so the head, uptime, CPU, memory, disks, apps,
    restart verdict and buttons line up across them; each row is as tall as its tallest card's part.
@@ -3631,6 +3632,7 @@ html[data-motion="off"] .iconbtn.setupbtn.pulse svg{animation:none}
 .comparison-note{display:block;margin-top:6px;color:var(--mut);font-size:11.5px}
 .comparison-detail-disks{display:grid;gap:12px}
 .comparison-table .actionbar{justify-content:flex-start}
+.node-comparison .actionbar{flex-wrap:wrap}
 .node-comparison-detail{display:none}
 .wltable .wl-row-meta{margin:3px 0 0 37px;overflow-wrap:anywhere;white-space:normal}
 .wltable .wl-name{max-width:none;min-width:160px;width:27%}
@@ -3714,7 +3716,7 @@ html[data-theme="light"] .collection-mobile-summary .pillbtn.crit{color:#a1242a}
   .node-comparison-detail{display:block;padding:13px}
   .node-comparison-head{display:flex;justify-content:space-between;align-items:start;gap:10px;margin-bottom:14px}
   .node-comparison-head>div:first-child{min-width:0;overflow-wrap:anywhere}
-  .node-comparison-head .actionbar{flex-shrink:0}
+  .node-comparison-head{flex-wrap:wrap}
   .node-comparison-detail .about-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .node-comparison-detail .about-grid .tag{white-space:normal;max-width:100%}
   .node-comparison-detail .about-grid .ui-chip{white-space:normal;max-width:100%;height:auto;min-height:22px}

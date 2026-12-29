@@ -1,11 +1,12 @@
 /* Homestead views: a host's actions: cordon, drain, promote and power. Split from views-lifecycle.js (#911); a classic script. */
 /* ---------------- node power ---------------- */
 window.nodeActions = async name => {
+  const hardware = UI.button("Open hardware", `openHostHardware(${jsArg(name)})`);
   let qr = {}, impact = { workloads: [], stranded: [] };
   try { [qr, impact] = await Promise.all([api("/api/quorum"), api(`/api/node/impact?node=${encodeURIComponent(name)}`)]); }
   catch (e) {
     return childModal("Host actions unavailable", `${UI.callout("bad", "", `The checks of what this host affects could not be completed. ${esc(String(e.message).replace(/\.$/, ""))}. Restart and shutdown are not available until the checks work.`)}
-      <button class="btn" onclick="closeModal()">Close</button>`);
+      ${hardware} <button class="btn" onclick="closeModal()">Close</button>`);
   }
   window.__nodeImpact = impact;
   const declared = await api(`/api/node/maintenance?node=${encodeURIComponent(name)}`).then(r => r.declared).catch(() => undefined);
@@ -21,6 +22,7 @@ window.nodeActions = async name => {
   const action = (title, detail, buttonHtml, tone = "neutral") =>
     `<div class="ui-insight-row">${UI.statusDot(tone)}<div><b>${esc(title)}</b><small>${esc(detail)}</small></div><div class="ui-insight-action">${buttonHtml}</div></div>`;
   const actions = `<div class="ui-insight-list">
+    ${action("Hardware", "Devices, temperatures and BIOS settings where supported.", hardware)}
     ${cordoned
       ? action("Cordoned", `${declared ? "Uncordoning does not end its maintenance. " : ""}No new apps start on this host. Uncordon it when the host is ready for work again.`, UI.button("Uncordon host", `nodeCordon(${jsArg(name)},false)`, { attrs: 'data-need="admin"' }), "warn")
       : action("Cordon", "Stops new apps from starting on this host. The apps already running keep running.", UI.button("Cordon host", `nodeCordon(${jsArg(name)},true)`, { attrs: 'data-need="admin"' }))}
