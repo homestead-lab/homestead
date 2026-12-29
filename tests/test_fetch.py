@@ -513,6 +513,34 @@ class GetBeforeTheBodyTests(unittest.TestCase):
                 conn.sendall(b"\x00")
         self.ends_by_the_deadline(speak, scheme="https")
 
+    def test_a_handshake_that_times_out_before_the_watchdog_wakes_says_the_same(self):
+        """Python ends the whole handshake at about the same moment as the
+        watchdog. On a busy machine the watchdog's thread can wake after it."""
+        class LateCut(FETCH.Cut):
+            def __init__(self, sock, deadline):
+                super().__init__(sock, deadline + 0.3)
+
+        def speak(conn, stop):
+            conn.recv(4096)
+            stop.wait(5)
+        with mock.patch.object(FETCH, "Cut", LateCut):
+            self.ends_by_the_deadline(speak, scheme="https")
+
+    def test_an_error_before_the_deadline_keeps_its_own_words(self):
+        with socket.create_server(("127.0.0.1", 0)) as taken:
+            port = taken.getsockname()[1]
+        with self.assertRaises(urllib.error.URLError) as refused:
+            FETCH.get(f"https://127.0.0.1:{port}/x", limit=100, seconds=5, what="the test answer")
+        self.assertIsInstance(refused.exception.reason, ConnectionRefusedError)
+
+    def test_a_name_that_is_not_found_after_the_deadline_still_says_so(self):
+        def slow(*_args, **_options):
+            time.sleep(0.2)
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        with mock.patch.object(socket, "getaddrinfo", slow), self.assertRaises(urllib.error.URLError) as missing:
+            FETCH.get("https://example.com/x", limit=100, seconds=0.1, what="the test answer")
+        self.assertIsInstance(missing.exception.reason, socket.gaierror)
+
     def test_a_tls_far_end_that_trickles_its_headers_after_the_handshake_ends_by_the_deadline(self):
         """The watchdog must hold the TLS socket, which takes the descriptor
         over from the plain one when it wraps it."""
