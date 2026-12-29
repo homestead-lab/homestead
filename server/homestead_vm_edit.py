@@ -15,6 +15,7 @@ import urllib.parse
 import homestead_kube as KUBE
 import homestead_vm_hardware as HARDWARE
 import homestead_hvimage as HVIMAGE
+import homestead_image_address as IMAGE_ADDRESS
 import homestead_vm_network as VMNETWORK
 import homestead_value_masks as MASKS
 import homestead_storage_resize as RESIZE
@@ -132,6 +133,7 @@ def _disk_volume(vm, ns, claim, size, klass, source, to_create, effects):
                              + (", or pick the Harvester image" if harvester else ""))
         if not cdi and not harvester:
             raise ValueError("CDI is not installed, so a disk cannot be downloaded. Install it from kubevirt.io.")
+        IMAGE_ADDRESS.require(url, ns)
     if image and not harvester:
         raise ValueError("Images from the image list belong to Harvester. Use an image URL on this cluster.")
     _forget_templates(vm, claim)

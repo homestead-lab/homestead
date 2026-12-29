@@ -23,6 +23,7 @@ import json
 import posixpath
 import re
 
+import homestead_host_access as HOSTACCESS
 import homestead_kube as KUBE
 import homestead_names as NAMES
 import homestead_routes
@@ -300,6 +301,7 @@ def prepare(share, path, ns=None):
     ns = ns or DEFAULT_NS
     if not DNS.fullmatch(ns):
         raise ValueError("that is not a namespace name")
+    HOSTACCESS.require_vm_target(ns)
     if ns != SHARE_NS:
         # The copy mounts the share's volume, which lives beside the SMB server.
         raise ValueError(f"ISO volumes are made in {SHARE_NS}, the shares' namespace")
