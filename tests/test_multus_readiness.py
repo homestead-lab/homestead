@@ -1,4 +1,5 @@
 import sys
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -94,6 +95,18 @@ class MultusTests(unittest.TestCase):
                 patch.object(ADDONS, "kget", K.kget):
             result = ADDONS.multus_progress({"started_at": "2000-01-01T00:00:00Z"})
         self.assertEqual("failed", result[0])
+
+    def test_one_read_that_failed_does_not_end_the_job_as_not_ready(self):
+        self.cluster()
+        unread = {"ready": False, "installed": False, "unread": True, "issues": [], "state": "unknown",
+                  "detail": "Cannot read Multus node agents; check API access and permissions"}
+        started = lambda minutes: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
+        with patch.object(ADDONS, "status", return_value={"multus": unread}), patch.object(ADDONS, "kget", K.kget):
+            self.assertEqual("running", ADDONS.multus_progress({"started_at": started(21)})[0],
+                             "asked again on the next look, not failed on one read")
+            state, _, detail = ADDONS.multus_progress({"started_at": started(31)})
+        self.assertEqual("failed", state, "a read that keeps failing still ends the job")
+        self.assertIn("could not read whether Multus became ready", detail)
 
     def test_diagnostics_include_missing_crd_and_node_agent(self):
         command = ADDONS.diagnostic_command("k3s")

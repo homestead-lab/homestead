@@ -20,11 +20,16 @@ import homestead_roles as ROLES
 from homestead_version import VERSION
 
 kget = None
-_cached = {"at": 0.0, "value": None, "failed_at": 0.0}
+_cached = {"at": 0.0, "value": None, "failed_at": 0.0, "multus_misses": 0}
 _reading = threading.Lock()
 TTL = 300
 RECENT = 30         # what a page that shows what the cluster has takes (detect(RECENT))
 RETRY = 15          # after a failed read, the last good answer is used this long before asking again
+
+
+class Unread(ValueError):
+    """The cluster could not be read and nothing is known of it yet: asking
+    again later can succeed."""
 
 
 def bind(_kget):
@@ -107,7 +112,9 @@ def detect(force=False):
     that fails is never kept as the answer: the last good one is used, and
     the cluster is asked again after RETRY seconds. With no good answer yet
     it raises, rather than guess that KubeVirt, Longhorn or a load balancer
-    is not there.
+    is not there. Only Multus may be unread in an answer that is served: it
+    then keeps what was last known of it (None: nothing yet), and the cluster
+    is asked again after RETRY seconds as well.
 
     force=True reads again: only for a step about to change the cluster from
     what it has (tests/test_platform_forced.py keeps the list). A number is
@@ -135,10 +142,26 @@ def detect(force=False):
             _cached["failed_at"] = time.time()      # when it failed: a read can hang for a while first
             if good is not None:
                 return good
-            raise ValueError(f"Homestead could not read what this cluster runs ({str(error)[:160]}); "
-                             "try again in a moment") from error
-        _cached.update(at=now, value=value, failed_at=0.0)
+            raise Unread(f"Homestead could not read what this cluster runs ({str(error)[:160]}); "
+                         "try again in a moment") from error
+        if "multus" in value and value["multus"] is None:
+            value["multus"] = (good or {}).get("multus")
+            # Asked again after RETRY, then less and less often up to TTL, so a
+            # lasting refusal (a 403) does not read the whole platform every 15 s.
+            misses = _cached.get("multus_misses", 0) + 1
+            wait = min(TTL, RETRY * 2 ** (misses - 1))
+            _cached.update(at=now - TTL, value=value, failed_at=time.time() + wait - RETRY, multus_misses=misses)
+        else:
+            _cached.update(at=now, value=value, failed_at=0.0, multus_misses=0)
         return value
+
+
+def _multus_ready():
+    """Whether Multus is ready, or None when that could not be read. The rest
+    of the platform does not hang on it, so it fails no detection: detect()
+    keeps what it knew."""
+    state = MULTUS.inspect(kget)
+    return None if state["unread"] else state["ready"]
 
 
 def _read():
@@ -186,7 +209,7 @@ def _read():
         "cdi": "cdi.kubevirt.io" in groups,
         "helm_controller": "helm.cattle.io" in groups,
         # Second networks for pods, which LAN networks need.
-        "multus": harvester or ("k8s.cni.cncf.io" in groups and MULTUS.inspect(kget)["ready"]),
+        "multus": harvester or ("k8s.cni.cncf.io" in groups and _multus_ready()),
         "metrics": "metrics.k8s.io" in groups,
         "load_balancer": load_balancer,
         # k3s's own node-address load balancer, which stays beside kube-vip
@@ -301,13 +324,12 @@ def join_guide():
 # with the sharing key it needs before two Services may share an address.
 # Never both kinds on one cluster: two controllers claiming the same Services
 # is how a cluster loses its addresses.
+# Not guessed when the cluster could not be read: detect() then raises, and
+# the Service is not written for a load balancer that may not be there.
 def vip_annotations(vip):
     if not vip:
         return {}
-    try:
-        p = detect()
-    except Exception:
-        p = {}
+    p = detect()
     if p.get("load_balancer") == "metallb":
         return {"metallb.universe.tf/loadBalancerIPs": vip, "metallb.universe.tf/allow-shared-ip": "homestead"}
     annotations = {"kube-vip.io/loadbalancerIPs": vip}
@@ -319,13 +341,11 @@ def vip_annotations(vip):
 def vip_spec(vip):
     """What a Service's spec needs for its VIP: kube-vip's class, where
     kube-vip takes only that class. k3s's ServiceLB leaves a Service with a
-    class alone, so the two never claim the same one."""
+    class alone, so the two never claim the same one - which is why a class
+    that could not be read is an error here, not "no class"."""
     if not vip:
         return {}
-    try:
-        cls = detect().get("vip_class") or ""
-    except Exception:
-        cls = ""
+    cls = detect().get("vip_class") or ""
     return {"loadBalancerClass": cls} if cls else {}
 
 

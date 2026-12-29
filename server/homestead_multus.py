@@ -1,11 +1,18 @@
-"""Multus runtime readiness, distinct from successful Helm/CRD installation."""
+"""Multus runtime readiness, distinct from successful Helm/CRD installation.
+
+A read that failed is not an answer: inspect() then says unread, and whoever
+decides from ready or agents_present looks at that first. The state "unknown"
+alone does not say it: it is also the answer for a cluster that was read and
+has the network attachment API but no agents Homestead recognises."""
+import homestead_kube as KUBE
+
 NAD_LIST = "/apis/k8s.cni.cncf.io/v1/network-attachment-definitions"
 DAEMONSETS = "/apis/apps/v1/namespaces/kube-system/daemonsets"
 
 
 def inspect(kget):
     result = {"installed": False, "ready": False, "desired": 0, "available": 0,
-              "state": "absent", "detail": "Multus is not installed", "issues": []}
+              "unread": False, "state": "absent", "detail": "Multus is not installed", "issues": []}
     api_ready = False
     try:
         kget(NAD_LIST)
@@ -13,12 +20,12 @@ def inspect(kget):
         result["installed"] = True
     except Exception as error:
         if getattr(error, "code", None) != 404:
-            result.update(state="unknown", detail="Cannot read Multus status; check API access and permissions")
+            result.update(unread=True, state="unknown", detail="Cannot read Multus status; check API access and permissions")
             return result
     try:
-        sets = kget(DAEMONSETS).get("items", [])
+        sets = KUBE.items(DAEMONSETS, read=kget)
     except Exception:
-        result.update(state="unknown", detail="Cannot read Multus node agents; check API access and permissions")
+        result.update(unread=True, state="unknown", detail="Cannot read Multus node agents; check API access and permissions")
         return result
     sets = [ds for ds in sets if (ds.get("metadata", {}).get("name") in
             ("multus", "rke2-multus", "kube-multus-ds") or

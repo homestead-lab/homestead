@@ -81,11 +81,12 @@ window.wlFailoverPolicy = async () => {
    without a Service - what an app that wants to be found on the LAN needs. */
 async function containerLanFields(p, current) {
   // Unread networks are not "no LAN network yet", and the failure is not kept as the answer (#620).
+  // Options another form kept from a moment they could not be read whole are read again, and not kept.
   let opts = window.__vmCreateOptions;
-  if (!opts) {
+  if (!opts || opts.vm_network_options?.unread) {
     try { opts = await api("/api/vm/create-options"); }
     catch (e) { return UI.callout("warn", "The networks could not be read", esc(e.message)); }
-    window.__vmCreateOptions = opts;
+    if (!opts.vm_network_options?.unread) window.__vmCreateOptions = opts;
   }
   const lan = vmLanNetworks(opts);
   if (!lan.length) return vmNetworkNote(opts);

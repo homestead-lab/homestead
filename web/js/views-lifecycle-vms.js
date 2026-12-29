@@ -32,6 +32,9 @@ function vmLanNetworks(opts, forVm = false) {
 }
 function vmNetworkNote(opts, forVm = false) {
   if (vmLanNetworks(opts, forVm).length) return "";
+  // Networks that could not be read are not "no LAN network yet", and nothing is offered on that guess (#620).
+  const unread = opts.vm_network_options?.unread;
+  if (unread) return `<div class="note" style="margin-top:8px"><b>No LAN network can be chosen now.</b> ${esc(unread)}</div>`;
   const other = forVm && vmLanNetworks(opts).length;
   return `<div class="note" style="margin-top:8px"><b>${other ? "There is no LAN network that a VM can join yet." : "There is no LAN network yet."}</b>
     ${other ? "The existing networks use macvlan, which carries only apps. A VM needs a macvtap network or a network on a host bridge."
@@ -43,13 +46,16 @@ function vmNetworkNote(opts, forVm = false) {
    Networks > VM Networks, so it shows there too. When made from a form that
    needed one, that form opens again with it to choose. */
 window.vmNetworkAdd = async (reopen = null) => {
-  const opts = window.__vmCreateOptions || await api("/api/vm/create-options").catch(e => ({ unread: e.message }));
+  // Options kept from a moment they could not be read whole are read again.
+  const kept = window.__vmCreateOptions;
+  const opts = kept && !kept.vm_network_options?.unread ? kept : await api("/api/vm/create-options").catch(e => ({ unread: e.message }));
   const back = reopen || window.__vmNetworkReopen || null;
   const o = opts.vm_network_options || {};
   const open = window.childModal && !$("#modal").classList.contains("hidden") ? childModal : modal;
   // Unread options are not "Multus is needed first" (#620).
-  if (opts.unread) {
-    open("New LAN network", UI.callout("bad", "The network options could not be read", esc(opts.unread)) + UI.actions(UI.cancel("Close")));
+  const unread = opts.unread || o.unread;
+  if (unread) {
+    open("New LAN network", UI.callout("bad", "The network options could not be read", esc(unread)) + UI.actions(UI.cancel("Close")));
     return;
   }
   if (!o.harvester && !o.multus) {

@@ -469,3 +469,25 @@ test("New k3s cluster says it could not read the VM options, and keeps no empty 
   assert.doesNotMatch(t.html(), /k_name|No LAN network|Review/);
   assert.equal(t.ctx.__vmCreateOptions, undefined, "a failed read is not kept as the options");
 });
+
+test("New LAN network says what could not be read, not that Multus is needed, and reads kept unread options again", async () => {
+  const t = unread();
+  vm.runInContext(fs.readFileSync("web/js/views-lifecycle-vms.js", "utf8"), t.ctx);
+  const why = "Homestead could not read whether Multus is ready. Try again in a moment.";
+  const answer = { vm_network_options: { harvester: false, multus: false, unread: why } };
+  let reads = 0;
+  t.fields["#modal"] = { classList: { contains: () => false } };
+  t.ctx.api = async () => { reads++; return answer; };
+  t.ctx.__vmCreateOptions = undefined;
+  await t.ctx.vmNetworkAdd();
+  assert.match(t.html(), /The network options could not be read/);
+  assert.ok(t.html().includes(why));
+  assert.doesNotMatch(t.html(), /Multus is needed first|Install Multus/);
+  t.ctx.__vmCreateOptions = answer;
+  await t.ctx.vmNetworkAdd();
+  assert.equal(reads, 2, "unread options are not used again");
+  t.ctx.__vmCreateOptions = { vm_network_options: { harvester: false, multus: false, unread: "" } };
+  await t.ctx.vmNetworkAdd();
+  assert.equal(reads, 2, "options read whole are");
+  assert.match(t.html(), /Multus is needed first/);
+});

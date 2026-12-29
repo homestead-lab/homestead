@@ -11,6 +11,7 @@ import server
 import homestead_share_servers as SERVERS
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fakes.kube import no_cluster
+from fakes.platform import plain_platform
 
 
 def setUpModule():
@@ -20,6 +21,8 @@ def setUpModule():
 
 class SmbMigrationTests(unittest.TestCase):
     def setUp(self):
+        # What the moved address is set up for: these tests ran on a guessed kube-vip before (#620).
+        plain_platform(self, load_balancer="kube-vip")
         self.namespace = server.SMB_NAMESPACE
         self.old_dep = SERVERS._smb_path("deployments", "samba")
         self.new_dep = SERVERS._smb_path("deployments", server.SMB_NAME)
@@ -100,6 +103,36 @@ class SmbMigrationTests(unittest.TestCase):
         self.assertIn(self.old_svc, self.objects)
         self.assertNotIn(self.new_dep, self.objects)
         self.assertNotIn(self.new_svc, self.objects)
+
+    def test_a_failed_cutover_puts_the_legacy_service_back_when_the_platform_can_no_longer_be_read(self):
+        unread = SERVERS.PLATFORM.Unread("Homestead could not read what this cluster runs; try again in a moment")
+        def fail_new_service(method, path, body=None, **kwargs):
+            if method == "POST" and path.endswith("/services") and body["metadata"]["name"] == server.SMB_NAME:
+                # From here on the cluster cannot be read: putting back must not depend on it.
+                self.enterContext(mock.patch.object(SERVERS.PLATFORM, "detect", side_effect=unread))
+                raise ValueError("service rejected")
+            return self.send(method, path, body, **kwargs)
+
+        with mock.patch.object(SERVERS, "kget", self.get), \
+                mock.patch.object(SERVERS, "ksend", fail_new_service), \
+                mock.patch.object(server.SHARES, "_state", return_value=([], {}, None, None, None)):
+            with self.assertRaisesRegex(ValueError, "service rejected"):
+                SERVERS.install_samba()
+        self.assertIn(self.old_svc, self.objects, "the legacy Service is put back")
+        self.assertEqual("192.0.2.245", self.objects[self.old_svc]["metadata"]["annotations"]
+                         .get("kube-vip.io/loadbalancerIPs"), "on the address it had")
+        self.assertIn(self.old_dep, self.objects)
+        self.assertNotIn(self.new_dep, self.objects)
+
+    def test_a_migration_with_nothing_known_of_the_platform_changes_nothing(self):
+        unread = SERVERS.PLATFORM.Unread("Homestead could not read what this cluster runs; try again in a moment")
+        with mock.patch.object(SERVERS, "kget", self.get), \
+                mock.patch.object(SERVERS, "ksend", self.send), \
+                mock.patch.object(SERVERS.PLATFORM, "detect", side_effect=unread), \
+                mock.patch.object(server.SHARES, "_state", return_value=([], {}, None, None, None)):
+            with self.assertRaises(SERVERS.PLATFORM.Unread):
+                SERVERS.install_samba()
+        self.assertEqual([], self.sent, "refused before anything was written")
 
     def test_status_detects_a_duplicate_mount_even_when_share_names_match(self):
         rows = [{"name": "media", "pvc": "share-media", "path": "/shares/media",
