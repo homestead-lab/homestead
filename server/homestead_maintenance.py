@@ -255,5 +255,7 @@ def inventory(get, pods, namespace=None, draining=True):
             elif any(key not in ("name", "configMap", "secret", "projected", "downwardAPI") for key in volume):
                 blockers.append(identity + ": unsupported storage source " + volume.get("name", "?"))
             if kind:
-                storage.append({"pod": identity, "kind": kind, "source": source, **({"network_share": True} if share else {})})
+                storage.append({"pod": identity, "kind": kind, "source": source,
+                                **({"network_share": True} if share else {}),
+                                **({"instance_manager": True} if "hostPath" in volume and longhorn_instance_manager(pod) else {})})
     return {"budgets": rows, "local_storage": storage, "blockers": blockers, "waiting": waiting}

@@ -644,12 +644,16 @@ def _plan_host_restart(args, ctx):
     if args["confirm"] != node or args["node"] != node:
         raise ToolError("Confirm the exact host name from preview_host_restart.")
     accept = args.get("accept_reduced_redundancy", False)
-    facts = MANAGED.validate(plan, _bound["kget"], args["review_token"], accept)
+    local = args.get("accept_local_effects", False)
+    facts = MANAGED.validate(plan, _bound["kget"], args["review_token"], accept, local)
     summary = {"action": f"Restart {node} after moving its workloads. "
-                         f"{len(facts['one_copy_remaining'])} volumes will temporarily have one healthy copy.",
+                         f"{len(facts['one_copy_remaining'])} volumes will temporarily have one healthy copy."
+                         + (" Temporary files will be removed and device access may be interrupted."
+                            if facts["local_effects"] else ""),
                **facts}
     body = {"node": node, "confirm": node, "action": "reboot", "review_token": plan["review_token"],
-            "managed_review": args["review_token"], "allow_data_risk": accept,
+            "managed_review": args["review_token"], "allow_data_risk": accept or local,
+            "accept_reduced_redundancy": accept, "accept_local_effects": local,
             "choices": {item: "move" for item in facts["move"]}}
     return summary, body
 
@@ -890,13 +894,14 @@ TOOLS = [
          "A missing counter is unknown, not zero.",
          {"node": NAME_ARG}, ["node"], run=_get("/api/nodes/ports", {"node": "node"})),
     Tool("preview_host_restart", "Review a managed host restart", "read", READ,
-         "Check quorum, storage, workloads and blockers. Review one_copy_remaining with the user. "
+         "Check quorum, storage, workloads and blockers. Review one_copy_remaining and local_effects with the user. "
          "Only an eligible host gets a review_token, valid for 30 minutes.",
          {"node": NAME_ARG}, ["node"], run=_preview_host_restart),
     Tool("restart_host", "Restart one host safely", "cluster:manage", DESTRUCTIVE,
          "Request an admin-approved managed restart using preview_host_restart. Confirm the exact node. "
          "Only accept reduced redundancy with the user's approval. No forced restart, outage or shutdown. Follow get_job.",
          {"node": NAME_ARG, "confirm": S, "review_token": S,
+          "accept_local_effects": {"type": "boolean", "description": "Only with user approval of the listed temporary file and device impacts"},
           "accept_reduced_redundancy": {"type": "boolean", "description": "Accept one surviving copy for the reviewed volumes until recovery"}},
          ["node", "confirm", "review_token"], role="admin", plan=_plan_host_restart, execute=_execute_host_restart),
     Tool("list_alerts", "List alerts", "read", READ, "What is wrong right now, as the app's bell shows it.",

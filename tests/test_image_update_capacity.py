@@ -119,6 +119,19 @@ class ImageUpdateCapacityTests(unittest.TestCase):
         self.assertEqual(409, result[0], result)
         send.assert_not_called()
 
+    def test_review_before_approval_does_not_approve_install(self):
+        body = dict(self.body)
+        del body["approved"]
+        result, send, job = self.call("/api/image-updates/preview", body)
+        self.assertEqual(200, result[0], result)
+        send.assert_not_called()
+        job.assert_not_called()
+        body.update(capacity_token=result[1]["capacity_token"], confirm_capacity=True)
+        result, send, job = self.call("/api/image-updates/apply", body)
+        self.assertEqual(403, result[0], result)
+        send.assert_not_called()
+        job.assert_not_called()
+
     def test_policy_change_after_review_blocks(self):
         body = self.reviewed()
         with mock.patch.object(server.SETTINGS_HELPERS, "enforce_update_policy", side_effect=PermissionError("window closed")):

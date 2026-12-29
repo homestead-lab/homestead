@@ -26,6 +26,16 @@ class MaintenanceSafetyTests(unittest.TestCase):
                        "spec": {"selector": {"matchLabels": {"app": "a"}}},
                        "status": {"observedGeneration": 2, "disruptionsAllowed": 1}}
 
+    def test_manager_mounts_require_the_verified_controller(self):
+        self.with_longhorn_manager()
+        pod = self.objects["/api/v1/pods"]["items"][0]
+        pod["spec"]["volumes"] = [{"name": "host-root", "hostPath": {"path": "/"}}]
+        def row():
+            return maintenance.inventory(self.get, [pod])["local_storage"][0]
+        self.assertTrue(row()["instance_manager"])
+        pod["metadata"]["ownerReferences"][0]["uid"] = ""
+        self.assertNotIn("instance_manager", row())
+
     def with_budget(self):
         self.objects["/apis/policy/v1/poddisruptionbudgets"]["items"] = [self.budget]
 
