@@ -15,6 +15,7 @@ import time
 import urllib.parse
 import homestead_rollout_capacity as ROLLOUT
 import homestead_shared as SHARED
+import homestead_share_health as SHARE_HEALTH
 
 
 # An env var pinning the version in the Deployment outlives the image it
@@ -152,6 +153,7 @@ def prepare_update(ns, name, version=None):
     current = copy.deepcopy(U.kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"))
     if U.managed_by(current):
         raise ValueError(U.managed_message(ns, name, U.managed_by(current)))
+    SHARE_HEALTH.check_app(current, U.kget)
     dep = copy.deepcopy(current)
     pods = _review_pods(current)
     if version:
@@ -262,6 +264,8 @@ def prepare_rollback(ns, name):
 def commit_prepared(prepared):
     """Write only the prepared manifest; its resourceVersion is the concurrency fence."""
     dep = copy.deepcopy(prepared["proposed"])
+    if prepared["action"] == "update":
+        SHARE_HEALTH.check_app(dep, U.kget)
     ns, name = dep["metadata"]["namespace"], dep["metadata"]["name"]
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     annotations = dep["metadata"].setdefault("annotations", {})
@@ -404,6 +408,8 @@ def _why_waiting(ns, pod):
     latest = max(events, key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "")
     message = " ".join(str(latest.get("message") or latest.get("reason") or "").split())[:300]
     found = {"message": message, "stuck": latest.get("reason") in STUCK_REASONS and age >= STUCK_AFTER}
+    if latest.get("reason") in ("FailedMount", "FailedAttachVolume"):
+        found["storage"] = True
     if latest.get("reason") == "FailedScheduling":
         found["message"] = f"cannot be placed: {explain_unplaced(message)}"
         found["stuck"] = age >= STUCK_AFTER
@@ -528,6 +534,8 @@ def progress(ns, name, dep=None):
             blocked = _why_waiting(ns, pod)
             if blocked:
                 row["blocked"] = blocked["message"]
+                if blocked.get("storage"):
+                    row["storage_blocked"] = True
                 if blocked.get("hint"):
                     row["blocked"] += " — " + blocked["hint"]
                 if blocked["stuck"] or blocked.get("hint"):

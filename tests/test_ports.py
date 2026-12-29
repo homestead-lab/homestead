@@ -39,6 +39,15 @@ class ProbePortFactsTests(unittest.TestCase):
             Path(base, rel).write_text(value + "\n")
         return base
 
+    def test_watchdog_counters_require_all_transmit_queues(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "class", "net", "eth0")
+            self._iface(root, "eth0", {"queues/tx-0/tx_timeout": "2", "queues/tx-1/tx_timeout": "1",
+                                        "queues/rx-0/other": "9", "statistics/tx_errors": "0"})
+            self.assertEqual(probe.port_facts(str(path), "nic")["counters"]["tx_timeouts"], 3)
+            (path / "queues/tx-1/tx_timeout").unlink()
+            self.assertNotIn("tx_timeouts", probe.port_facts(str(path), "nic")["counters"])
+
     def test_nic_bond_and_member(self):
         with tempfile.TemporaryDirectory() as root:
             self._iface(root, "enp1s0", {"operstate": "up", "flags": "0x1003", "carrier": "1", "speed": "2500",
@@ -87,6 +96,23 @@ class PortsTests(unittest.TestCase):
 
     def kinds(self, rep, node="h1"):
         return {(c["iface"], c["kind"]): c for c in rep["hosts"][node]["conditions"]}
+
+    def test_only_new_uplink_timeouts_delay_updates_and_boot_resets_history(self):
+        def sample(t, count, extra=0, uptime=None):
+            probes = {"h1": self.probe([nic("lan", counters={"tx_timeouts": count, "tx_errors": 0}),
+                                        nic("other", counters={"tx_timeouts": extra})], uptime or t - 1000, "lan")}
+            PORTS.observe(probes, now=t)
+            return self.kinds(PORTS.report(probes, now=t))
+        self.assertNotIn(("lan", "tx-timeout"), sample(2000, 3))
+        sample(2005, 3, 1)
+        self.assertFalse(PORTS.recent_stall(2005))
+        self.assertIn(("lan", "tx-timeout"), sample(2010, 4))
+        sample(2110, 4)
+        self.assertIn("lan", PORTS.recent_stall(2309))
+        self.assertFalse(PORTS.recent_stall(2310))
+        sample(2311, 5)
+        sample(2320, 0, uptime=3)
+        self.assertFalse(PORTS.recent_stall(2320))
 
     def test_a_healthy_bonded_host_raises_nothing_and_carries_down_the_chain(self):
         rows = [nic("enp1s0", master="bond0", member=member()), nic("enp2s0", master="bond0", member=member("backup")),

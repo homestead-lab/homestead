@@ -539,8 +539,9 @@ function batchUpdateMarkup(items, states, startFailures = [], reconnecting = fal
       const waiting = !["ready", "up to date"].includes(phase) && (state?.pods || []).find(pod => pod.blocked);
       const actions = startError && queueMode ? [startError.job ? UI.button("Open job", `imageQueueJob(${jsArg(startError.job)})`) : "",
         IMAGE_QUEUE && notStarted.length && key === stopper ? UI.button(`Skip and continue with ${notStarted.length} more`, "imageQueueSkip()") : ""].join("") : "";
-      return `<div><span><b>${esc(item.name)}</b><small>${item.clusterName ? `${esc(item.clusterName)} · ` : ""}${esc(item.ns)}${state && state.desired && !["not started", "queued"].includes(state.phase) ? ` · ${state.ready || 0}/${state.desired} ready` : ""}</small></span>
-        ${UI.chip(phase, tone)}${startError ? `<div class="updateerror">${esc(startError.error)}</div>` : ""}
+      const storage = waiting?.storage_blocked;
+      return `<div><span><b>${esc(item.name)}</b><small>${item.clusterName ? `${esc(item.clusterName)} · ` : ""}${esc(item.ns)}${!waiting && state && state.desired && !["not started", "queued"].includes(state.phase) ? ` · ${state.ready || 0}/${state.desired} ready` : ""}</small></span>
+        ${UI.chip(phase, tone)}${storage ? '<div class="updateerror">Storage is blocking the new copy. Existing copies may still work. Kubernetes can keep trying. Check Cluster Health before starting another update.</div>' : startError ? `<div class="updateerror">${esc(startError.error)}</div>` : ""}
         ${actions ? `<div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">${actions}</div>` : ""}
         ${waiting ? `<div class="dim xs">New copy waiting${waiting.node ? ` on ${esc(waiting.node)}` : ""}: ${esc(waiting.blocked)}</div>` : ""}</div>`;
     };

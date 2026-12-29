@@ -22,6 +22,7 @@ import homestead_history as HISTORY
 import homestead_drain_blockers as DRAIN_BLOCKERS
 import homestead_leader as LEADER
 import homestead_maintenance as MAINTENANCE
+import homestead_managed_restart as MANAGED
 import homestead_node_actions as NODE_ACTIONS
 import homestead_names as NAMES
 import homestead_operations as OPS
@@ -809,7 +810,8 @@ def send_reviewed_power(power_plan, force=False, background=False):
          "phase": "reviewed", "phase_at": time.time(), "started_epoch": time.time()},
         "Planned whole-cluster outage. Recording it without a cordon or drain." if planned_outage and action == "maintenance" else
         "Planned whole-cluster outage. Sending without a cordon or drain." if planned_outage else
-        "Forced by an admin. Sending without a cordon or drain." if force else "Effect on the host reviewed. Preparing the cordon and drain.")
+        "Forced by an admin. Sending without a cordon or drain." if force else "Effect on the host reviewed. Preparing the cordon and drain.",
+        **({"unless": MANAGED.BUSY} if power_plan.get("managed_restart") else {}))
     if not background:
         result = run_power_job(operation["id"], power_plan, force)
         result["operation"] = operation
@@ -1367,6 +1369,11 @@ def _send_power(request):
         return ROUTER.Reply(409, {"error": "; ".join(power_plan["blockers"]), "plan": power_plan})
     if b.get("review_token") != power_plan["review_token"]:
         return ROUTER.Reply(409, {"error": "The effect on the host changed. Review the plan again.", "plan": power_plan})
+    if "managed_review" in b:
+        facts = MANAGED.validate(power_plan, kget, b["managed_review"], b.get("allow_data_risk"))
+        if b.get("choices") != {item: "move" for item in facts["move"]}:
+            raise ValueError("The workloads changed. Review the restart again.")
+        power_plan["managed_restart"] = True
     if power_plan.get("planned_outage") and b.get("allow_cluster_outage") is not True:
         return ROUTER.Reply(409, {"error": "Confirm the whole-cluster outage before restarting or shutting down the host",
                                   "plan": power_plan})

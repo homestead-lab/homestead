@@ -6,6 +6,26 @@ what Longhorn thinks of it.
 
 ![Volumes](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-volumes.jpg)
 
+## When a new app copy cannot connect
+
+An app can keep serving requests while its replacement cannot connect to shared
+storage. Open **Cluster → Health** and review the affected volume. Homestead
+checks the Longhorn file server during app updates and managed host and platform
+upgrades. A new transmit timeout on the host network also holds managed host
+and platform upgrades for five minutes. Check the affected host's network ports.
+
+Allow Longhorn to recover first. If the file server stays stuck, an administrator
+can review a restart. Homestead offers this only for a specific stalled failover
+on a Longhorn V1 shared volume. It needs ready hosts and at least two complete
+copies on separate hosts. A temporary host helper checks the running engine.
+
+Pause writes and verify a separate, current backup yourself. Homestead asks you
+to confirm the backup and type the volume name. It checks again before asking
+Longhorn to replace this volume's file server. Apps can briefly lose access,
+including Homestead if it uses that volume. Reconnect and select **Check again**.
+Check the original job and running app version before starting another update.
+Kubernetes may already have completed it.
+
 ## When storage fills up
 
 Usage alerts say a volume is full now; the **forecast** on the Volumes page says

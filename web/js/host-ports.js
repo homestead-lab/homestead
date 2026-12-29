@@ -36,7 +36,7 @@ function portRows(host) {
       `<b class="mono">${esc(p.name)}</b><div class="dim xs">${esc([p.driver, p.mtu && `MTU ${p.mtu}`].filter(Boolean).join(" · "))}</div>`,
       UI.chip(word, flagged.has(p.name) && tone === "ok" ? "warn" : tone),
       `${esc(speed || "—")}${p.was_mbps ? ` ${UI.chip(`was ${portSpeed(p.was_mbps)}`, "warn")}` : ""}`,
-      portCount(p.errors, p), portCount(p.flaps, p),
+      portCount(p.errors, p) + (p.tx_timeouts ? `<div class="xs">${UI.chip(p.tx_timeouts + " transmit " + (p.tx_timeouts === 1 ? "timeout" : "timeouts"), p.recent_timeouts ? "warn" : "neutral")} since interface start</div>` : ""), portCount(p.flaps, p),
       portCarries(p),
     ];
   });

@@ -420,6 +420,12 @@ def port_facts(path, kind):
            "driver": os.path.basename(driver) if driver else "",
            "counters": {key: _int(_read(f"{path}/statistics/{key}")) for key in PORT_COUNTERS}}
     row["counters"]["carrier_changes"] = _int(_read(f"{path}/carrier_changes"))
+    # NETDEV WATCHDOG increments a per-queue counter even when tx_errors stays zero.
+    if kind == "nic":
+        stalls = [_int(_read(f"{path}/queues/{queue}/tx_timeout"))
+                  for queue in _listdir(f"{path}/queues") if queue.startswith("tx-")]
+        if stalls and all(n is not None and n >= 0 for n in stalls):
+            row["counters"]["tx_timeouts"] = sum(stalls)
     if kind == "bond":
         bonding = f"{path}/bonding"
         partner = _read(f"{bonding}/ad_partner_mac")

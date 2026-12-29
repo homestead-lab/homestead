@@ -104,6 +104,10 @@ const HealthInsights = (() => {
   const gib = bytes => {const g=(bytes || 0)/1024**3;return `${g>=10?Math.round(g):Math.round(g*10)/10} GiB`;};
   function leftoverRows(l) {
     const rows=[], r=l?.released, s=l?.iscsi;
+    if (l?.shared?.state === "unknown") rows.push(item("share-heartbeat","low","Shared storage could not be checked","Refresh to check file server connections.","retry"));
+    for (const v of l?.shared?.volumes || []) rows.push(item("share-heartbeat:"+v.volume,"critical",
+      `${v.label} may block new connections`, `${v.reason} Running apps may still work. Check before updating or restarting.`,
+      "share-recovery:"+v.volume));
     if (r?.state === "unknown") rows.push(item("released-volumes","low","Released volumes could not be read",r.error || "Try again, or check access.","storage"));
     else if (r?.volumes?.length) {
       const n=r.volumes.length, hosts=[...new Set(r.volumes.flatMap(v=>v.hosts || []))].sort();
@@ -183,6 +187,7 @@ const HealthInsights = (() => {
     if(route==="one-host-copies")return oneHostCopiesReview();
     if(route==="released-volumes")return releasedVolumesReview();
     if(route.startsWith("iscsi:"))return staleSessionsReview(route.slice(6));
+    if(route.startsWith("share-recovery:"))return shareRecoveryReview(route.slice("share-recovery:".length));
     if(route.startsWith("network:"))return go("network",{params:{tab:route.slice(8)}});
     return go(route); };
   const list = (rows,limit=Infinity,full=false) => UI.insightList(rows.slice(0,limit).map(r=>{
