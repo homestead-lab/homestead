@@ -123,7 +123,7 @@ function workloadSettingsTab(key) {
 if (typeof DETAIL_KINDS === "object") DETAIL_KINDS.app = {
   head: key => {
     const w = workloadByKey(key);
-    return w && { title: w.name, sub: [w.group || "Ungrouped", w.ns, workloadHost(w)].join(" · "), iconHtml: appAvatar(w.name, w.icon),
+    return w && { title: w.name, sub: [w.group || "Ungrouped", w.ns, workloadHost(w)].join(" · "), iconHtml: workloadLogoButton(w) || appAvatar(w.name, w.icon),
       cluster: w.site && typeof fleetAll === "function" && fleetAll() ? w.site.id : "" };
   },
   actions: key => {

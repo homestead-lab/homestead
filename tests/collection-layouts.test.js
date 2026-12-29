@@ -28,6 +28,25 @@ test("a row opens the details of its own workload, its cluster included",()=>{
   vm.runInContext(`STATE.data.wl=${JSON.stringify([a,b])}`,c);
   assert.equal(vm.runInContext(`workloadByKey(${JSON.stringify(c.workloadRowKey(b))}).site.id`,c),"cluster-b");
 });
+test("a container logo and its name are separate buttons, with one logo action per menu",()=>{
+  const c=context(),w=workload({id:"cluster-b"});
+  c.can=role=>role==="operator";
+  const row=c.workloadTableRows([w]);
+  assert.match(row,/data-cluster="cluster-b"[\s\S]*aria-label="Change logo for example-app"[\s\S]*?onclick="wlLogo\(&quot;apps&quot;,&quot;example-app&quot;\)"[\s\S]*?<\/button><button type="button" class="wl-open"/);
+  assert.match(c.workloadCard(w),/class="wl-logo"/);
+  for(const menu of [c.workloadMenuItems(w,null,false),c.workloadDetailActions(w,null,false),c.workloadActionItems(w,null,false)]){
+    const items=menu.filter(i=>i.run.includes("wlLogo("));
+    assert.equal(items.length,1);
+    assert.equal(items[0].label,"Change logo");
+    assert.equal(items[0].need,"operator");
+  }
+  assert.equal(c.workloadMenuItems(w,null,false).find(i=>i.label==="Change logo").group,"Change");
+  for(const managed of [{platform:true},{managed_smb:true},{managed_nfs:true},{homestead:"self"},{homestead:"objectstore"}])
+    assert.doesNotMatch(c.workloadTableRows([{...w,...managed}]),/wl-logo|wlLogo\(/);
+  c.can=()=>false;
+  assert.doesNotMatch(c.workloadTableRows([w]),/class="wl-logo"/);
+  assert.match(c.workloadTableRows([w]),/Open details for example-app/);
+});
 test("collapsed rows keep failure and update signals, remote rows omit local update records",()=>{
   const c=context(),a=workload(),remote=workload({id:"cluster-b"});
   vm.runInContext('STATE.data.imageUpdateMap={"apps/example-app":{available:true,images:[{error:"Registry unreachable"}]}}',c);

@@ -1565,6 +1565,11 @@ th.sortable[aria-sort="ascending"]::after{content:" ↑";color:var(--tx)}
 th.sortable[aria-sort="descending"]::after{content:" ↓";color:var(--tx)}
 .wltable td{vertical-align:middle}
 .wltable .wtitle{min-width:0}
+.wl-identity{display:flex;align-items:center;gap:9px;min-width:0}
+.wl-logo{position:relative;display:inline-grid;flex:none;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
+.wl-logo>.btnicon{position:absolute;right:-3px;bottom:-3px;width:16px;height:16px;padding:3px;border-radius:50%;background:var(--tx);color:var(--bg);opacity:0;pointer-events:none}
+.wl-logo:hover>.btnicon,.wl-logo:focus-visible>.btnicon{opacity:1}
+.wl-logo:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
 .wltable .wtitle>div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* The name opens the details sidebar; a problem colours the row's edge and
    says why beside its chip (design.md "Resource list"). */
@@ -3728,7 +3733,9 @@ html[data-theme="light"] .collection-mobile-summary .pillbtn.crit{color:#a1242a}
   .tbl.stack.compact.wltable .wl-row>.wl-cpu::before,.tbl.stack.compact.wltable .wl-row>.wl-ram::before{content:attr(data-label) " ";display:inline;font-size:11.5px;color:var(--mut);margin:0}
   .tbl.stack.compact.wltable .wl-row>.wl-access,.tbl.stack.compact.wltable .wl-row>.wl-actions,
   .tbl.stack.compact.wltable tr.wl-off>.wl-cpu,.tbl.stack.compact.wltable tr.wl-off>.wl-ram,.wltable .wl-row-meta{display:none}
-  .wltable .wl-open .av{width:24px;height:24px;flex:0 0 24px}
+  .wltable .wl-identity .av{width:24px;height:24px;flex:0 0 24px}
+  .wltable .wl-logo{padding:6px;margin:-6px}
+  .wltable .wl-logo>.btnicon{right:2px;bottom:2px}
   .wltable .wl-open .wtitle{font-size:13px}
   .tbl.stack.compact.wltable tr.wl-problem>td:first-child{box-shadow:none}
   .tbl.stack.compact.wltable tr.wl-problem.bad{box-shadow:inset 3px 0 0 var(--crit)}
