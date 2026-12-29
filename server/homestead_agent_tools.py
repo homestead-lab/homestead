@@ -20,7 +20,7 @@ operator at most (server.py), never as an admin, so admin-only routes are
 reached only through an approval.
 
 What is never offered, whatever the scope: users, keys and settings,
-interactive shells, Secrets, the file manager, host power and updates,
+interactive shells, Secrets, the file manager, forced power actions and host updates,
 Homestead's own workloads (their routes refuse it), and linked clusters.
 One-shot container commands require a person's admin approval of the exact
 arguments and target; they use the same bounded runner as the Diagnostics UI.
@@ -627,6 +627,38 @@ def _settings_post(path):
     return _guarded(run)
 
 
+def _restart_plan(args, ctx):
+    node = _name(args["node"], "host")
+    return call("GET", "/api/node/power/plan", query={"node": node, "action": "reboot"}, **_as(ctx))
+
+
+def _preview_host_restart(args, ctx):
+    import homestead_managed_restart as MANAGED
+    return MANAGED.preview(_restart_plan(args, ctx), _bound["kget"])
+
+
+def _plan_host_restart(args, ctx):
+    import homestead_managed_restart as MANAGED
+    plan = _restart_plan(args, ctx)
+    node = plan["node"]
+    if args["confirm"] != node or args["node"] != node:
+        raise ToolError("Confirm the exact host name from preview_host_restart.")
+    accept = args.get("accept_reduced_redundancy", False)
+    facts = MANAGED.validate(plan, _bound["kget"], args["review_token"], accept)
+    summary = {"action": f"Restart {node} after moving its workloads. "
+                         f"{len(facts['one_copy_remaining'])} volumes will temporarily have one healthy copy.",
+               **facts}
+    body = {"node": node, "confirm": node, "action": "reboot", "review_token": plan["review_token"],
+            "managed_review": args["review_token"], "allow_data_risk": accept,
+            "choices": {item: "move" for item in facts["move"]}}
+    return summary, body
+
+
+def _execute_host_restart(body, ctx):
+    answer = call("POST", "/api/node/power", body=body, **_as(ctx))
+    return {"job": _jobs([answer["operation"]])[0], "note": "Follow get_job until the host returns and storage recovers."}
+
+
 def _jobs(answer):
     rows = answer.get("operations", answer) if isinstance(answer, dict) else answer
     return [{k: j.get(k) for k in ("id", "kind", "title", "status", "progress", "message", "started_at", "finished_at")}
@@ -853,6 +885,16 @@ TOOLS = [
     Tool("get_status", "Cluster status", "read", READ,
          "The cluster at a glance: nodes, containers, VMs and alerts, counted.", run=_v1("/api/v1/status")),
     Tool("list_nodes", "List hosts", "read", READ, "Every host with its health and use.", run=_v1("/api/v1/nodes")),
+    Tool("preview_host_restart", "Review a managed host restart", "read", READ,
+         "Check quorum, storage, workloads and blockers. Review one_copy_remaining with the user. "
+         "Only an eligible host gets a review_token, valid for 30 minutes.",
+         {"node": NAME_ARG}, ["node"], run=_preview_host_restart),
+    Tool("restart_host", "Restart one host safely", "cluster:manage", DESTRUCTIVE,
+         "Request an admin-approved managed restart using preview_host_restart. Confirm the exact node. "
+         "Only accept reduced redundancy with the user's approval. No forced restart, outage or shutdown. Follow get_job.",
+         {"node": NAME_ARG, "confirm": S, "review_token": S,
+          "accept_reduced_redundancy": {"type": "boolean", "description": "Accept one surviving copy for the reviewed volumes until recovery"}},
+         ["node", "confirm", "review_token"], role="admin", plan=_plan_host_restart, execute=_execute_host_restart),
     Tool("list_alerts", "List alerts", "read", READ, "What is wrong right now, as the app's bell shows it.",
          run=_v1("/api/v1/alerts")),
     Tool("get_job", "Follow a job", "read", READ, "A background job by the id an action answered with.",
