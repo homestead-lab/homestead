@@ -49,7 +49,7 @@ def _cluster(read):
 
 
 def _local_effects(rows, blocked):
-    """Only exact device mounts, temporary storage and Longhorn's own manager.
+    """Only device mounts, temporary storage, Longhorn's manager and verified CSI sockets.
     Keep persistent host paths, other drivers and unverified claims blocked."""
     effects = []
     for row in rows:
@@ -63,6 +63,9 @@ def _local_effects(rows, blocked):
             effect = "Temporary files are deleted"
         elif kind == "host-local path (not moved)" and row.get("instance_manager") is True:
             effect = "Longhorn manages this host path during the drain"
+        elif (kind == "host-local path (not moved)" and row.get("csi_socket") is True
+              and source == "/var/lib/kubelet/plugins/driver.longhorn.io"):
+            effect = "Longhorn reconnects this storage controller to its local driver"
         elif kind == "host-local path (not moved)" and source in ("/dev/dri", "/dev/bus/usb"):
             effect = "The device stays on this host. The app may be interrupted"
         else:
