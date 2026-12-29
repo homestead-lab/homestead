@@ -43,7 +43,7 @@ def vm(name, ns="lab", labels=None, networks=(("default", {"pod": {}}),)):
 
 
 def svc(name, ns="lab", type="ClusterIP", selector=None, ports=((80, 8080, None),),
-        lb=(), external=(), cluster_ip="10.43.0.10"):
+        lb=(), external=(), cluster_ip="10.43.0.10", lb_class="", annotations=None):
     """ports: (port, targetPort, nodePort). As the API server answers: a NodePort or
     LoadBalancer Service has a nodePort on every port, ExternalName has no cluster IP."""
     spec = {"type": type}
@@ -57,8 +57,11 @@ def svc(name, ns="lab", type="ClusterIP", selector=None, ports=((80, 8080, None)
         spec["externalName"] = "db.example.com"
     if external:
         spec["externalIPs"] = list(external)
-    status = {"loadBalancer": {"ingress": [{"ip": ip} for ip in lb]} if lb else {}}
-    return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "namespace": ns},
+    if lb_class:
+        spec["loadBalancerClass"] = lb_class
+    status = {"loadBalancer": {"ingress": [row if isinstance(row, dict) else {"ip": row} for row in lb]} if lb else {}}
+    meta = {"name": name, "namespace": ns, **({"annotations": dict(annotations)} if annotations else {})}
+    return {"apiVersion": "v1", "kind": "Service", "metadata": meta,
             "spec": spec, "status": status}
 
 
@@ -71,6 +74,16 @@ def ing(name, host, service, port=80, ns="lab", address="192.0.2.30", path="/", 
         spec["rules"] = [{"host": host, "http": {"paths": [{"path": path, "pathType": "Prefix", "backend": backend}]}}]
     return {"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": {"name": name, "namespace": ns},
             "spec": spec, "status": {"loadBalancer": {"ingress": [{"ip": address}] if address else []}}}
+
+
+def ts_ing(name, service, annotations=None, address="web.example.ts.net", path="/"):
+    """An Ingress of the Tailscale operator's class: no rule host, and a name in its status."""
+    ingress = ing(name, None, service, path=path)
+    ingress["spec"]["ingressClassName"] = "tailscale"
+    del ingress["spec"]["rules"][0]["host"]
+    ingress["metadata"]["annotations"] = dict(annotations or {})
+    ingress["status"] = {"loadBalancer": {"ingress": [{"hostname": address}] if address else []}}
+    return ingress
 
 
 def pol(name, selector, ns="lab", types=("Ingress",), ingress=None):
@@ -325,16 +338,129 @@ class BuildTest(unittest.TestCase):
         for r in a["apps"]:
             for p in r["paths"]:
                 with self.subTest(row=r["name"], kind=p["kind"]):
-                    self.assertEqual(sorted(p), ["address", "host", "kind", "network", "path", "ports", "reach", "signin", "via"])
+                    self.assertEqual(sorted(p), ["address", "funnel", "host", "kind", "network", "path", "ports", "reach", "signin", "via"])
                     self.assertEqual(p["reach"], EXP.REACH[p["kind"]])
 
-    def test_group_for_puts_internet_first_then_lan_then_doubt_then_the_tunnel(self):
+    def test_group_for_puts_internet_first_then_lan_then_the_tailnet_then_doubt_then_the_tunnel(self):
         self.assertEqual(EXP.group_for([{"reach": "lan"}, {"reach": "internet"}], True, True), "internet")
         self.assertEqual(EXP.group_for([{"reach": "cluster"}, {"reach": "lan"}], True, True), "lan")
+        self.assertEqual(EXP.group_for([{"reach": "tailnet"}, {"reach": "lan"}], True, True), "lan")
+        self.assertEqual(EXP.group_for([{"reach": "cluster"}, {"reach": "tailnet"}], True, True), "tailnet")
         self.assertEqual(EXP.group_for([{"reach": "cluster"}], True, True), "unknown")
         self.assertEqual(EXP.group_for([{"reach": "cluster"}], False, True), "tunnel")
         self.assertEqual(EXP.group_for([], False, False), "cluster")
-        self.assertEqual(EXP.GROUPS, ("internet", "lan", "unknown", "tunnel", "cluster"))
+        self.assertEqual(EXP.GROUPS, ("internet", "lan", "tailnet", "unknown", "tunnel", "cluster"))
+
+
+class TailscaleTest(unittest.TestCase):
+    """The Tailscale operator's documented markings: load balancer class
+    tailscale, Ingress class tailscale, and the tailscale.com/ annotations."""
+    # What the operator writes to a Service's status: the name, then the same proxy's address.
+    STATUS = ({"hostname": "web.example.ts.net"}, {"ip": "198.51.100.5"})
+
+    def web(self, *services, ingresses=(), **more):
+        return row(run(objects(deployments=[dep("web")], services=services, ingresses=ingresses), **more), "web")
+
+    def said(self, r):
+        return [(p["kind"], p["reach"], p["address"], p["funnel"]) for p in r["paths"]]
+
+    def lb(self, ports=((80, 8080, None),), **more):
+        """With no node port on any port: allocateLoadBalancerNodePorts is false."""
+        service = svc("web", type="LoadBalancer", selector={"app": "web"}, ports=ports, **more)
+        if not any(node for _, _, node in ports):
+            service["spec"]["allocateLoadBalancerNodePorts"] = False
+        return service
+
+    def test_a_tailscale_load_balancer_with_a_node_port_is_on_the_lan_with_both_paths(self):
+        r = self.web(self.lb(ports=((80, 8080, 31080),), lb=self.STATUS, lb_class="tailscale"))
+        self.assertEqual(r["group"], "lan")
+        self.assertEqual(kinds(r), [("node_port", "", ["31080/TCP"]), ("tailnet", "web.example.ts.net", ["80/TCP"])])
+        self.assertEqual([p["via"] for p in r["paths"]], [{"kind": "Service", "name": "lab/web"}] * 2)
+
+    def test_only_the_ports_that_have_a_node_port_are_listed_on_every_host(self):
+        r = self.web(self.lb(ports=((80, 8080, None), (443, 8443, 31443), (9000, 9000, None)), lb=self.STATUS, lb_class="tailscale"))
+        self.assertEqual((r["group"], kinds(r)), ("lan", [("node_port", "", ["31443/TCP"]),
+                                                          ("tailnet", "web.example.ts.net", ["80/TCP", "443/TCP", "9000/TCP"])]))
+
+    def test_a_tailscale_load_balancer_without_node_ports_is_one_tailnet_path(self):
+        r = self.web(self.lb(lb=self.STATUS, lb_class="tailscale"))
+        self.assertEqual(r["group"], "tailnet")
+        self.assertEqual(self.said(r), [("tailnet", "tailnet", "web.example.ts.net", "")])
+        self.assertEqual((r["paths"][0]["ports"], r["paths"][0]["via"]), (["80/TCP"], {"kind": "Service", "name": "lab/web"}))
+
+    def test_a_tailscale_load_balancer_with_no_address_yet_is_still_on_the_tailnet(self):
+        r = self.web(self.lb(lb_class="tailscale"))
+        self.assertEqual((r["group"], self.said(r)), ("tailnet", [("tailnet", "tailnet", "", "")]))
+
+    def test_any_other_load_balancer_class_stays_on_the_lan(self):
+        for name in ("", "kube-vip.io/kube-vip-class", "example.com/tailscale", "Tailscale"):
+            with self.subTest(lb_class=name):
+                r = self.web(self.lb(ports=((80, 8080, 31080),), lb=("192.0.2.10",), lb_class=name))
+                self.assertEqual((r["group"], self.said(r)), ("lan", [("load_balancer", "lan", "192.0.2.10", "")]))
+
+    def test_the_expose_annotation_puts_a_service_of_any_type_on_the_tailnet_too(self):
+        expose = {"tailscale.com/expose": "true"}
+        r = self.web(svc("web", selector={"app": "web"}, annotations=expose))
+        self.assertEqual((r["group"], self.said(r)), ("tailnet", [("tailnet", "tailnet", "", "")]))
+        r = self.web(self.lb(lb=("192.0.2.10",), annotations=expose))
+        self.assertEqual((r["group"], [p["kind"] for p in r["paths"]]), ("lan", ["load_balancer", "tailnet"]))
+        r = self.web(self.lb(lb=self.STATUS, lb_class="tailscale", annotations=expose))
+        self.assertEqual(self.said(r), [("tailnet", "tailnet", "web.example.ts.net", "")])
+
+    def test_an_expose_annotation_that_is_not_true_or_on_a_headless_service_is_no_path(self):
+        for value, ip in (("false", "10.43.0.10"), ("yes", "10.43.0.10"), ("true", "None")):
+            with self.subTest(value=value, ip=ip):
+                r = self.web(svc("web", selector={"app": "web"}, cluster_ip=ip, annotations={"tailscale.com/expose": value}))
+                self.assertEqual((r["group"], [p["kind"] for p in r["paths"]]), ("cluster", ["cluster_address"]))
+
+    def test_the_external_address_of_a_tailscale_service_is_still_a_lan_path(self):
+        r = self.web(self.lb(lb=self.STATUS, lb_class="tailscale", external=("192.0.2.12",)))
+        self.assertEqual((r["group"], [p["kind"] for p in r["paths"]]), ("lan", ["external_ip", "tailnet"]))
+
+    def test_a_tailscale_ingress_is_a_tailnet_path(self):
+        for annotations in ({}, {"tailscale.com/funnel": "false"}, {"tailscale.com/proxy-group": "edge"}):
+            with self.subTest(annotations=annotations):
+                r = self.web(svc("web", selector={"app": "web"}), ingresses=[ts_ing("web", "web", annotations)])
+                self.assertEqual(r["group"], "tailnet")
+                self.assertEqual(self.said(r)[0], ("tailnet_ingress", "tailnet", "web.example.ts.net", ""))
+                self.assertEqual(r["paths"][0]["via"], {"kind": "Ingress", "name": "lab/web"})
+
+    def test_a_tailscale_ingress_with_funnel_is_an_internet_path(self):
+        r = self.web(svc("web", selector={"app": "web"}), ingresses=[ts_ing("web", "web", {"tailscale.com/funnel": "true"})])
+        self.assertEqual((r["group"], self.said(r)[0]), ("internet", ("funnel", "internet", "web.example.ts.net", "")))
+
+    def test_funnel_that_cannot_be_read_from_the_ingress_is_not_known(self):
+        for annotations in ({"tailscale.com/funnel": "true", "tailscale.com/proxy-group": "edge"}, {"tailscale.com/funnel": "on"}):
+            with self.subTest(annotations=annotations):
+                r = self.web(svc("web", selector={"app": "web"}), ingresses=[ts_ing("web", "web", annotations)])
+                self.assertEqual((r["group"], self.said(r)[0]),
+                                 ("tailnet", ("tailnet_ingress", "tailnet", "web.example.ts.net", "not_known")))
+
+    def test_the_funnel_annotation_counts_only_on_an_ingress_of_the_tailscale_class(self):
+        other = ing("web", "web.example.com", "web")
+        other["metadata"]["annotations"] = {"tailscale.com/funnel": "true"}
+        r = self.web(svc("web", selector={"app": "web"}), ingresses=[other])
+        self.assertEqual((r["group"], self.said(r)[0]), ("lan", ("ingress", "lan", "192.0.2.30", "")))
+        r = self.web(self.lb(lb=self.STATUS, lb_class="tailscale", annotations={"tailscale.com/funnel": "true"}))
+        self.assertEqual((r["group"], self.said(r)), ("tailnet", [("tailnet", "tailnet", "web.example.ts.net", "")]))
+
+    def test_a_default_backend_of_a_tailscale_ingress_counts(self):
+        ingress = ts_ing("web", "web", {"tailscale.com/funnel": "true"})
+        ingress["spec"]["defaultBackend"] = ingress["spec"].pop("rules")[0]["http"]["paths"][0]["backend"]
+        r = self.web(svc("web", selector={"app": "web"}), ingresses=[ingress])
+        self.assertEqual((r["group"], r["paths"][0]["kind"]), ("internet", "funnel"))
+
+    def test_an_app_with_mixed_paths_is_in_the_group_of_its_farthest_and_lists_them_all(self):
+        tailnet, lan = self.lb(lb=self.STATUS, lb_class="tailscale"), svc("lan", type="NodePort", selector={"app": "web"},
+                                                                         ports=((80, 8080, 30080),))
+        r = self.web(tailnet, lan)
+        self.assertEqual((r["group"], [p["kind"] for p in r["paths"]]), ("lan", ["node_port", "tailnet"]))
+        r = self.web(tailnet, lan, ingresses=[ts_ing("web", "web", {"tailscale.com/funnel": "true"})])
+        self.assertEqual((r["group"], [p["kind"] for p in r["paths"]]), ("internet", ["funnel", "node_port", "tailnet"]))
+
+    def test_a_tailnet_path_stays_when_something_else_was_not_read(self):
+        r = self.web(self.lb(lb=self.STATUS, lb_class="tailscale"), unread=("ingresses",))
+        self.assertEqual(r["group"], "tailnet")
 
 
 class RouteKindsAndTunnelsTest(unittest.TestCase):
@@ -397,8 +523,9 @@ class AnswerShapeTest(unittest.TestCase):
         v = vm("guest", networks=(("lan", {"multus": {"networkName": "lab/vlan20"}}),))
         a = run(objects(deployments=[dep("web"), dep("hn", hostNetwork=True), tunnel], virtualmachines=[v],
                         services=[svc("web", type="NodePort", selector={"app": "web"}, ports=((80, 80, 30080),)),
+                                  svc("tail", type="LoadBalancer", selector={"app": "web"}, lb_class="tailscale"),
                                   svc("old", selector={"app": "gone"})],
-                        ingresses=[ing("web", "web.example.com", "web")],
+                        ingresses=[ing("web", "web.example.com", "web"), ts_ing("pub", "web", {"tailscale.com/funnel": "true"})],
                         networkpolicies=[pol("fw", {"matchLabels": {"app": "web"}})]),
                 unread=("ingresses",), not_read=[{"group": "traefik.io", "reason": "routes", "error": ""}])
         self.assertEqual(sorted(a), sorted(sheet["answer"]))
@@ -411,6 +538,7 @@ class AnswerShapeTest(unittest.TestCase):
             for p in r["paths"]:
                 self.assertEqual(sorted(p), sorted(sheet["path"]))
                 self.assertEqual(sorted(p["via"]), sorted(sheet["via"]))
+                self.assertIn(p["funnel"], sheet["values"]["path.funnel"])
         for c in a["connectors"]:
             self.assertEqual(sorted(c), sorted(sheet["connector"]))
             self.assertIn(c["kind"], sheet["values"]["connector.kind"])
@@ -428,6 +556,7 @@ class AnswerShapeTest(unittest.TestCase):
         sheet = json.loads((Path(__file__).resolve().parent / "fixtures" / "exposure-answer-shape.json").read_text())
         self.assertEqual(sorted(sheet["values"]["firewall.state"]), sorted(EXP.FIREWALL_STATES))
         self.assertEqual(sorted(sheet["values"]["orphan"]), sorted(EXP.ORPHANS))
+        self.assertEqual(sorted(sheet["values"]["path.funnel"]), sorted(EXP.FUNNEL))
         self.assertEqual(sorted(sheet["values"]["connector.tunnel"]), sorted(EXP.TUNNEL_NAMES))
         self.assertEqual(sorted(sheet["values"]["connector.state"]), sorted(EXP.CONNECTOR_STATES))
         self.assertEqual(sorted(sheet["values"]["connector.kind"]), sorted(EXP.CONNECTOR_KINDS))
