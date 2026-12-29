@@ -36,6 +36,28 @@ class MaintenanceSafetyTests(unittest.TestCase):
         pod["metadata"]["ownerReferences"][0]["uid"] = ""
         self.assertNotIn("instance_manager", row())
 
+    def test_csi_socket_requires_controller_and_exact_mount(self):
+        import homestead_managed_restart as guard
+        for app in ("csi-attacher", "csi-provisioner", "csi-resizer", "csi-snapshotter"):
+            pod = copy.deepcopy(self.pod)
+            pod["metadata"].update(namespace="longhorn-system", name=app + "-hash-pod", labels={"app": app},
+                ownerReferences=[dict(kind="ReplicaSet", uid="rs", name=app + "-hash", apiVersion="apps/v1", controller=True)])
+            socket = dict(name="socket-dir", hostPath={"path": "/var/lib/kubelet/plugins/driver.longhorn.io"})
+            mount = dict(name="socket-dir", mountPath="/csi/")
+            container = dict(image="docker.io/longhornio/" + app + ":v1", volumeMounts=[mount])
+            pod["spec"].update(volumes=[socket], containers=[container], serviceAccountName="longhorn-csi-service-account")
+            def review():
+                blocked = []
+                rows = maintenance.inventory(self.get, [pod])["local_storage"]
+                effects = guard._local_effects(rows, blocked)
+                return bool(effects) and not blocked
+            self.assertTrue(review())
+            for target, changes in [(pod["metadata"], dict(namespace="lab")), (pod["metadata"], dict(ownerReferences=[])),
+                                    (mount, dict(subPath="data")), (socket["hostPath"], dict(path="/var/lib/kubelet")),
+                                    (container, dict(image="unknown")), (pod["spec"], dict(serviceAccountName="app"))]:
+                with mock.patch.dict(target, changes):
+                    self.assertFalse(review())
+
     def with_budget(self):
         self.objects["/apis/policy/v1/poddisruptionbudgets"]["items"] = [self.budget]
 

@@ -58,6 +58,30 @@ def longhorn_instance_manager(pod):
                 for o in meta.get("ownerReferences") or []))
 
 
+def longhorn_csi_socket(pod, volume):
+    """Only the Longhorn CSI controllers' socket directory, never a data path."""
+    meta, spec = pod.get("metadata") or {}, pod.get("spec") or {}
+    app = (meta.get("labels") or {}).get("app")
+    if (meta.get("namespace") != "longhorn-system" or not meta.get("uid")
+            or app not in ("csi-attacher", "csi-provisioner", "csi-resizer", "csi-snapshotter")
+            or spec.get("serviceAccountName") != "longhorn-csi-service-account"
+            or volume.get("name") != "socket-dir"
+            or (volume.get("hostPath") or {}).get("path") != "/var/lib/kubelet/plugins/driver.longhorn.io"):
+        return False
+    containers = spec.get("containers") or []
+    if len(containers) != 1 or spec.get("initContainers") or spec.get("ephemeralContainers"):
+        return False
+    image = containers[0].get("image", "").removeprefix("docker.io/")
+    if not image.startswith(("longhornio/" + app + ":", "longhornio/" + app + "@sha256:")):
+        return False
+    mounts = [m for m in containers[0].get("volumeMounts") or [] if m.get("name") == "socket-dir"]
+    return (len(mounts) == 1 and mounts[0].get("mountPath") in ("/csi", "/csi/")
+            and not mounts[0].get("subPath") and not mounts[0].get("subPathExpr")
+            and any(o.get("controller") is True and o.get("kind") == "ReplicaSet" and o.get("uid")
+                    and o.get("apiVersion") == "apps/v1" and o.get("name", "").startswith(app + "-")
+                    and meta.get("name", "").startswith(o["name"] + "-") for o in meta.get("ownerReferences") or []))
+
+
 def observer(pod, namespace=None):
     namespace = namespace or PULLWATCH.NS
     if PULLWATCH.disposable(pod, namespace):
@@ -257,5 +281,6 @@ def inventory(get, pods, namespace=None, draining=True):
             if kind:
                 storage.append({"pod": identity, "kind": kind, "source": source,
                                 **({"network_share": True} if share else {}),
+                                **({"csi_socket": True} if longhorn_csi_socket(pod, volume) else {}),
                                 **({"instance_manager": True} if "hostPath" in volume and longhorn_instance_manager(pod) else {})})
     return {"budgets": rows, "local_storage": storage, "blockers": blockers, "waiting": waiting}
