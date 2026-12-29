@@ -60,13 +60,17 @@ class DispatchTests(unittest.TestCase):
         hp = {"editable": True, "settings": {switch: "Enable", "Setup Password": "Disable",
                                             "Runtime Power Management": "unexpected"}}
         node["temps"] = {"hp_power": hp}
-        self.assertEqual(API._node(node)["hp_power"], {"editable": True, "settings": {switch: "Enable"}})
+        self.assertEqual(API._node(node)["hp_power"], {"editable": True, "settings": {switch: "Enable"},
+                                                        "editable_settings": [switch]})
         for change in (dict(status="Unknown"), dict(schedulable=False), dict(boot_id="")):
             self.assertFalse(API._node({**node, **change})["hp_power"]["editable"])
         hp["editable"] = False
         self.assertFalse(API._node(node)["hp_power"]["editable"])
         del hp["settings"][switch]
         self.assertIsNone(API._node(node)["hp_power"])
+        hp.update(editable=True, settings={"After Power Loss": "Power On", "Hyperthreading": "Enable"})
+        self.assertEqual(["After Power Loss"], API._node(node)["hp_power"]["editable_settings"])
+        self.assertEqual("Enable", API._node(node)["hp_power"]["settings"]["Hyperthreading"])
 
     def test_every_answer_has_exactly_its_documented_fields(self):
         for path, schema in (("/api/v1/status", "Status"), ("/api/v1/nodes", "Node"), ("/api/v1/containers", "Container"),

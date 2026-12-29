@@ -48,6 +48,36 @@ test("a late probe fills Hardware only for the same host and boot and refreshes 
   assert.equal(slot.innerHTML, "");
 });
 
+test("AC recovery requires a changed setting and a fresh host confirmation", async () => {
+  const {c} = setup(), setting = "After Power Loss", button = {}, input = {value:"k2", dataset:{typedExpect:"k2"}};
+  const n = {...NODE,uid:"u",boot_id:"b",status:"Ready",temps:{hp_power:{
+    editable:true,settings:{[setting]:"Power On", Hyperthreading:"Enable", "Clear TPM":"Enable"}}}};
+  const card = c.hpPowerCard(n);
+  assert.match(card, /AC power recovery/);
+  assert.doesNotMatch(card, /Clear TPM|Change Hyper-Threading/);
+  c.nodeRemember(n);
+  c.$ = id => id === "#hpSave" ? button : id === "#hpConfirm" ? input : null;
+  const reviews = [], sent = [];
+  c.modal = (_, body) => reviews.push(body);
+  c.closeModal = () => {};
+  c.api = async (_, opts) => {sent.push(JSON.parse(opts.body)); return {...sent[0],saved:true};};
+  c.reviewHpPower("k2","Hyperthreading");
+  assert.equal(reviews.length, 0);
+  c.reviewHpPower("k2",setting);
+  assert.match(reviews[0], /Restore previous state/);
+  await c.saveHpPower();
+  assert.equal(sent.length, 0);
+  c.pickHpPower("Previous State");
+  assert.equal(input.value, "");
+  assert.ok(button.disabled);
+  input.value = "k2";
+  c.checkHpPower();
+  assert.equal(button.disabled, false);
+  await c.saveHpPower();
+  assert.equal(sent[0].value,"Previous State");
+  assert.equal(sent[0].old,"Power On");
+});
+
 test("only a matching firmware readback updates the displayed value and next review", async () => {
   for (const node of ["other", "k2"]) {
     const {c} = setup(), setting = "SATA Power Management";

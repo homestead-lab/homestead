@@ -36,6 +36,39 @@ class Power(TestCase):
             values[base + "authentication/SPM/is_enabled"] = "1"
             self.assertFalse(probe.hp_power()["editable"])
 
+    def test_probe_and_server_agree_on_every_choice(self):
+        base = probe.SYS + "/class/firmware-attributes/hp-bioscfg/attributes/"
+        for setting, options in HP.OPTIONS.items():
+            prefix = base + setting + "/"
+            for old in options:
+                values = {prefix + "type": "enumeration", prefix + "possible_values": ";".join(options),
+                          prefix + "current_value": old}
+                with mock.patch.object(probe, "_read", side_effect=lambda path: values.get(path.replace("\\", "/"))):
+                    self.assertEqual({setting: old}, probe.hp_power()["settings"])
+                    values[prefix + "possible_values"] += ";Other"
+                    self.assertIsNone(probe.hp_power())
+                new = options[(options.index(old) + 1) % len(options)]
+                body = dict(self.body, setting=setting, old=old, value=new)
+                if setting in HP.READ_ONLY:
+                    with self.assertRaises(ValueError):
+                        HP.change(body, lambda _: self.host)
+                else:
+                    self.assertEqual(new, HP.change(body, lambda _: self.host)["value"])
+
+    def test_ac_restore_is_an_explicit_choice_and_cannot_change_other_fields(self):
+        body = dict(self.body, setting="After Power Loss", old="Power On", value="Previous State")
+        for change in (dict(value="Power On"), dict(value="Enable"), dict(value="Power Off; true"),
+                       dict(setting="Clear TPM"), dict(setting=[]), dict(setting="Wake On LAN")):
+            with self.assertRaises(ValueError):
+                HP.change({**body, **change}, lambda _: self.host)
+        self.run.assert_not_called()
+        HP.change(body, lambda _: self.host)
+        script = self.run.call_args.args[1]
+        self.assertIn("'Power Off;Power On;Previous State'", script)
+        self.assertIn("'Power On'", script)
+        self.assertIn("'Previous State' > current_value", script)
+        self.assertNotIn("reboot", script)
+
     def test_reject_unreviewed_change(self):
         for changes in (dict(node="../"), dict(uid="new"), dict(boot_id="old"), dict(setting="Secure Boot"),
                         dict(confirm="other"), dict(old="Disable"), dict(value="Disable; true"), dict(acknowledge=1)):
