@@ -1165,6 +1165,8 @@ def cleanup_image(digest, nodes=None, report=None):
         body = RUNTIME.pod(pod_name, I.NS, node, script, "image-cleanup",
                            {NAMES.key("image-digest"): digest, NAMES.key("cache-node"): node},
                            app="homestead-image-cleaner", deadline=CLEAN_DEADLINE)
+        # crictl talks to the host's containerd; the pod needs no API access.
+        body["spec"]["automountServiceAccountToken"] = False
         try:
             ended = NAMES.find(f"/api/v1/namespaces/{I.NS}/pods", "task", "image-cleanup")
         except Exception:

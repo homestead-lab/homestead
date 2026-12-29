@@ -395,6 +395,8 @@ def start(kind, title, resource, href, ref, message="Waiting for Kubernetes", un
         if why:
             raise ValueError(why)
         STORAGE_CONFLICTS.require_clear(items, kind, ref, resource)
+        import homestead_disk_host_lock as HOST_LOCK   # it imports this module
+        HOST_LOCK.require_free(kind, ref)
         items.append(item)
         _write(items)
     advance_soon()  # its first step runs within a tick on the leader, not after the idle wait

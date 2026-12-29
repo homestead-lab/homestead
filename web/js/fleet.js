@@ -104,15 +104,21 @@ window.fleetNoteMissing = header => {
 // cluster again (#598).
 const FLEET_FLOATING = "#modal, .askdlg, .actionmenu-portal, .actionmenu-pop, .suggest-pop, #uiTooltip, #toast";
 const FLEET_CHROME = "#nav, #bottombar, #searchwrap, #crumb, #jobTray";
+/* Which page of its own is open: a host's, the only one a row opens within the
+   same view, named by `node` in the address. The rest of the address is the
+   same page's: a search, a filter or a closed dialog rewrites it (#1905). */
+const fleetPage = () => new URLSearchParams(location.search).get("node") || "";
+// The hold ends without a click: Enter on a search result, which is not part of the row.
+window.fleetLetGo = () => { FLEET.target = ""; FLEET.targetView = ""; FLEET.targetFrom = ""; };
 document.addEventListener("click", event => {
   const el = event.target;
   const owner = el.closest?.(".actionmenu-portal")?.owner;
   const row = el.closest?.("[data-cluster]") || owner?.closest?.("[data-cluster]");
-  if (row) { FLEET.target = row.dataset.cluster; FLEET.targetView = STATE.view; FLEET.targetFrom = location.href; return; }
+  if (row) { FLEET.target = row.dataset.cluster; FLEET.targetView = STATE.view; FLEET.targetFrom = fleetPage(); return; }
   if (el.closest?.(FLEET_FLOATING)) return;
-  const opened = FLEET.target && location.href !== FLEET.targetFrom && el.closest?.("#views");
+  const opened = FLEET.target && fleetPage() !== FLEET.targetFrom && el.closest?.("#views");
   if (opened && !el.closest?.(FLEET_CHROME)) return;
-  FLEET.target = ""; FLEET.targetView = ""; FLEET.targetFrom = "";
+  fleetLetGo();
 }, true);
 
 /* Rows in the view of all clusters: whose each is. */

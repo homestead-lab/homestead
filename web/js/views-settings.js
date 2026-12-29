@@ -1270,7 +1270,7 @@ window.catalogSave = async reset => { if (await saveCatalog(reset)) closeModal()
 
 
 
-/* Look for hardware now rather than at the next 30-second check. */
+/* Look for hardware now rather than at the next 20-second check. */
 window.hardwareRescan = async button => {
   if (button) { button.disabled = true; button.textContent = "Scanning…"; }
   try {

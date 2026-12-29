@@ -1,9 +1,14 @@
 """The validated-versions list: its shape, its signature, fetching it and
 looking a version up (issue #1348, section 5)."""
 import base64
+import contextlib
 import copy
+import importlib.util
+import io
 import json
 import os
+import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -43,6 +48,8 @@ class Store(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         VALIDATED.DATA_DIR = folder.name
         self.enterContext(mock.patch.object(VALIDATED, "PUBLIC_KEY", PUBLIC))
+        # The lists below are newer than the built-in one, whenever that was last refreshed.
+        self.enterContext(mock.patch.dict(BUNDLED.LIST, generated="2026-11-19T00:00:00Z"))
         VALIDATED._VERIFIED.clear()
         self.addCleanup(VALIDATED._VERIFIED.clear)
         self.fetched = []
@@ -289,6 +296,140 @@ class PlatformOfferTests(Store):
         self.assertEqual([{"version":"v1.9.3", "status":"bad", "reason":"VMs do not start"}], held)
 
 
+class SignedListStaysTests(Store):
+    """The built-in list can be as new as the downloaded one, or newer, and
+    unsigned: the tested sets still come from the signed one (#1895)."""
+    OLD, NEW = "2026-12-01T00:00:00Z", "2026-12-08T00:00:00Z"
+    HOST = "ubuntu-26.04-amd64"
+
+    def setUp(self):
+        super().setUp()
+        self.row = {"topology": "single-node", "homestead": "2.9.1", "parts": {"k3s": "v1.37.3+k3s1", "cdi": "v1.66.1"},
+                    "host": {"os": "ubuntu", "release": "26.04", "arch": "amd64", "kernel": "7.0.0-44-generic",
+                             "sysctls": {"kernel.apparmor_restrict_unprivileged_unconfined": "0"}},
+                    "tested": "2026-11-30", "install_run": "https://github.com/homestead-lab/homestead/actions/runs/42",
+                    "upgrades_from": []}
+        self.row["id"] = VALIDATED.COMBINATIONS.identity(self.row)
+        self.published = signed(newer(self.OLD, combinations=[self.row]))
+
+    def built_in(self, document):
+        self.enterContext(mock.patch.object(BUNDLED, "LIST", document))
+
+    def download(self, document, now=T):
+        self.answer = document
+        return VALIDATED.tick(now=now)
+
+    def settings(self):
+        role, read = VALIDATED.ROUTES[("GET", "/api/updates/validated")]
+        self.assertEqual("viewer", role)
+        return read(None)
+
+    def sets(self):
+        """The tested sets Settings shows, which are the ones a move or an install can use."""
+        shown = self.settings()["combinations"]
+        catalogue = VALIDATED.combination_catalog()
+        self.assertEqual(shown, [row for row in VALIDATED.COMBINATIONS.rows(catalogue)
+                                 if VALIDATED.COMBINATIONS.available(catalogue, row)])
+        return shown
+
+    def test_the_downloaded_list_is_used_when_the_built_in_one_is_the_same_without_its_signature(self):
+        self.download(self.published)
+        self.built_in({k: v for k, v in self.published.items() if k != "signature"})
+        self.assertEqual("downloaded", self.settings()["source"])
+        self.assertEqual([self.row], self.sets())
+
+    def test_the_signed_list_is_downloaded_when_the_built_in_one_is_unsigned_and_as_new_or_newer(self):
+        for generated in (self.OLD, self.NEW):
+            with self.subTest(generated), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(VALIDATED, "DATA_DIR", folder), \
+                    mock.patch.object(BUNDLED, "LIST", newer(generated)):
+                self.assertIn("downloaded", self.download(self.published))
+                self.assertEqual([self.row], self.sets())
+                self.assertEqual("", self.download(self.published, now=T + VALIDATED.EVERY), "the same list again")
+
+    def test_a_newer_unsigned_built_in_list_serves_the_rest_and_settings_names_both(self):
+        self.download(self.published)
+        self.built_in(newer(self.NEW, platform={"longhorn": [{"version": "v1.13.0", "status": "validated"}]}))
+        shown = self.settings()
+        self.assertEqual(("built-in", self.NEW, self.OLD),
+                         (shown["source"], shown["generated"], shown["combinations_generated"]))
+        self.assertEqual("validated", VALIDATED.status("platform", "longhorn", "v1.13.0")["status"])
+        self.assertEqual([self.row], self.sets())
+
+    def test_a_later_signed_list_replaces_the_kept_one_even_when_it_names_no_sets(self):
+        self.built_in(newer(self.NEW))
+        self.download(self.published)
+        self.assertEqual([self.row], self.sets())
+        self.assertIn("downloaded", self.download(signed(newer("2026-12-02T00:00:00Z")), now=T + VALIDATED.EVERY))
+        self.assertEqual([], self.sets(), "the publisher took them out")
+        self.assertEqual("", self.download(self.published, now=T + 2 * VALIDATED.EVERY), "an older list does not return")
+        self.assertEqual([], self.sets())
+
+    def test_an_unsigned_built_in_list_never_offers_its_own_tested_sets(self):
+        self.built_in({k: v for k, v in self.published.items() if k != "signature"} | {"generated": self.NEW})
+        self.assertEqual([], self.sets())
+        self.assertIsNone(self.settings()["combinations_generated"])
+        self.download(signed(newer(self.OLD)))
+        self.assertEqual([], self.sets(), "the signed list names no set")
+        self.download(signed(newer("2026-12-02T00:00:00Z", combinations=[{**self.row, "withdrawn": True}])),
+                      now=T + VALIDATED.EVERY)
+        self.assertEqual("2026-12-02T00:00:00Z", self.settings()["combinations_generated"])
+        self.assertEqual([], self.sets(), "the signed list withdrew it")
+
+    def test_a_version_the_newer_built_in_list_calls_bad_withholds_its_tested_sets(self):
+        """An unsigned list can hold a tested set back. It cannot clear what the signed one calls bad."""
+        kernel = {"package": "linux-image-7.0.0-44-generic", "version": "7.0.0-44.44"}
+        cdi = {"version": "v1.66.1"}
+        bad, good = {"status": "bad"}, {"status": "validated"}
+        mitigated = {**bad, "workaround": {"sysctl": self.row["host"]["sysctls"]}}
+        for name, ours, theirs, offered in (
+                ("platform", {}, {"platform": {"cdi": [cdi | bad]}}, False),
+                ("platform, validated before", {"platform": {"cdi": [cdi | good]}},
+                 {"platform": {"cdi": [{"version": "1.66.1"} | bad]}}, False),
+                ("kernel", {}, {"host": {self.HOST: [kernel | bad]}}, False),
+                ("kernel, its workaround no longer enough", {"host": {self.HOST: [kernel | mitigated]}},
+                 {"host": {self.HOST: [kernel | bad]}}, False),
+                ("kernel with the workaround the set was tested with", {}, {"host": {self.HOST: [kernel | mitigated]}}, True),
+                ("signed says bad", {"platform": {"cdi": [cdi | bad]}}, {"platform": {"cdi": [cdi | good]}}, False),
+                ("another version", {}, {"platform": {"cdi": [{"version": "v1.66.0"} | bad]}}, True)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(VALIDATED, "DATA_DIR", folder), \
+                    mock.patch.object(BUNDLED, "LIST", newer(self.NEW, **theirs)):
+                self.assertIn("downloaded", self.download(signed(newer(self.OLD, combinations=[self.row], **ours))))
+                self.assertEqual([self.row] if offered else [], self.sets())
+                for version, status in ((e["version"], e["status"]) for e in theirs.get("platform", {}).get("cdi", [])):
+                    if status == "bad":
+                        found = VALIDATED.platform_entry(VALIDATED.combination_catalog(), "cdi", version)
+                        self.assertEqual("bad", found["status"], "a custom move refuses it too")
+
+    def test_a_set_the_newer_built_in_list_withdraws_is_held_back(self):
+        other = {**self.row, "parts": {**self.row["parts"], "cdi": "v1.66.0"}}
+        other["id"] = VALIDATED.COMBINATIONS.identity(other)
+        warned = {k: v for k, v in self.row.items() if k not in ("tested", "upgrades_from")} | {
+            "topology": "three-server-ha", "parts": {**self.row["parts"], "longhorn": "v1.13.0"},
+            "kernel_package_version": "7.0.0-44.44", "recovery_seconds": 129, "blocked_volumes": ["rwx"]}
+        warned["id"] = VALIDATED.COMBINATIONS.conditional_id(warned)
+        self.download(signed(newer(self.OLD, static_combinations=[
+            {**row, "kernel_package_version": "7.0.0-44.44"} for row in (self.row, other)], conditional_combinations=[warned],
+            validated_with_storage_warning=[{"id": warned["id"], "tested": "2026-11-30", "rolling_homestead": "2.9.1",
+                                             "rolling_run": self.row["install_run"] + "3"}])))
+
+        def shown():
+            return [row["id"] for row in self.settings()["combinations"]]
+        self.assertEqual([self.row["id"], other["id"], warned["id"]], shown())
+        self.built_in(newer(self.NEW, combinations=[{**self.row, "withdrawn": True}]))
+        self.assertEqual([other["id"], warned["id"]], shown(), "whatever section names it")
+        self.built_in(newer(self.NEW, conditional_combinations=[{**warned, "withdrawn": True}]))
+        self.assertEqual([self.row["id"], other["id"]], shown())
+
+    def test_a_newer_signed_built_in_list_is_used_whole(self):
+        self.download(self.published)
+        self.built_in(signed(newer(self.NEW)))
+        self.assertEqual("built-in", self.settings()["source"])
+        self.assertEqual([], self.sets(), "the newer signed list names no set")
+        self.assertEqual("", self.download(self.published, now=T + VALIDATED.EVERY))
+
+
 class KernelTests(Store):
     FACTS = {"id": "ubuntu", "version": "26.04", "arch": "x86_64", "kernel": "7.0.0-43-generic",
              "kernel_package_version": "7.0.0-43.43"}
@@ -393,6 +534,49 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(64, len(secret))
         self.assertIn(ED25519.public_key(bytes.fromhex(secret)).hex(), made.stderr)
         self.assertNotIn(secret, made.stderr)
+
+    def test_a_built_in_list_that_names_tested_sets_is_signed_and_a_refresh_keeps_the_signature(self):
+        def checked(document):
+            VALIDATED.check(document)
+            return not VALIDATED.names_sets(document) or VALIDATED.verify(document)
+        self.assertTrue(checked(BUNDLED.LIST), "refresh the built-in list with scripts/validated_versions.py bundle, "
+                                               "which keeps the published list's signature")
+        spec = importlib.util.spec_from_file_location("validated_versions_script", ROOT / "scripts" / "validated_versions.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        published, module = Path(folder.name, "list.json"), Path(folder.name, "bundled.py")
+        source = (ROOT / "server" / "homestead_validated_bundled.py").read_text(encoding="utf-8")
+        source = re.sub(r'"generated": "[^"]*"|\'generated\': \'[^\']*\'', '"generated": "2026-11-19T00:00:00Z"', source)
+        module.write_text(source, encoding="utf-8")
+        row = {"topology": "single-node", "homestead": "2.9.1", "parts": {"k3s": "v1.37.3+k3s1"},
+               "host": {"os": "ubuntu", "release": "26.04", "arch": "amd64", "kernel": "7.0.0-44-generic",
+                        "sysctls": {"kernel.apparmor_restrict_unprivileged_unconfined": "0"}},
+               "tested": "2026-12-01", "install_run": "https://github.com/homestead-lab/homestead/actions/runs/42",
+               "upgrades_from": []}
+        row["id"] = VALIDATED.COMBINATIONS.identity(row)
+        document = signed(newer("2100-01-01T00:00:00Z", combinations=[row], platform={"k3s": [
+            {"version": "v1.37.2+k3s1", "status": "bad", "reason": "it's \"quoted\" - " + "long words " * 30}]}))
+        with mock.patch.object(VALIDATED, "PUBLIC_KEY", PUBLIC):
+            published.write_text(json.dumps({k: v for k, v in document.items() if k != "signature"}))
+            with self.assertRaisesRegex(SystemExit, "signature does not match"):
+                script.bundle(published, module)
+            for text, words in (("", "is not a usable version list"), ("{}", "no generated time"),
+                                (json.dumps(signed(newer("2026-11-01T00:00:00Z"))), "older than the built-in list")):
+                published.write_text(text)
+                with self.subTest(words), self.assertRaisesRegex(SystemExit, words), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    script.bundle(published, module)
+            self.assertEqual(source, module.read_text(encoding="utf-8"), "a refused list changes nothing")
+            published.write_text(json.dumps(document))
+            with contextlib.redirect_stdout(io.StringIO()):
+                script.bundle(published, module)
+            refreshed = runpy.run_path(str(module))
+            self.assertEqual(document, refreshed["LIST"])
+            self.assertEqual(BUNDLED.FIRST_TIER, refreshed["FIRST_TIER"])
+            self.assertTrue(checked(refreshed["LIST"]))
+            self.assertFalse(checked({k: v for k, v in refreshed["LIST"].items() if k != "signature"}))
 
 
 if __name__ == "__main__":

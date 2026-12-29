@@ -364,6 +364,7 @@ function noteRefresh(page, worked, unanswered) {
   if (worked) Object.assign(staleRefresh, { fails: 0, since: Date.now() });
   else Object.assign(staleRefresh, { fails: staleRefresh.fails + 1, since: staleRefresh.since || Date.now(), unanswered });
   paintStaleNotice();
+  window.paintLiveAges?.();
 }
 function paintStaleNotice() {
   const show = staleRefresh.fails >= STALE_AFTER;
@@ -433,6 +434,9 @@ async function searchOpen(index) {
   const hit = searchHits[index];
   if (!hit) return;
   searchClose();
+  // An open dialog closes first: what that sends is about the row it was opened from (#1905).
+  if (!$("#modal").classList.contains("hidden")) closeModal(false);
+  window.fleetLetGo?.();
   const open = hit.open;
   if (open.type === "workload") return openUpdateWorkload(open.name);
   if (open.type === "vm") { go("vms"); return vmOpen(open.ns, open.name); }

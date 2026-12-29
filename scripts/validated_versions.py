@@ -13,17 +13,26 @@
 
     python scripts/validated_versions.py verify FILE [PUBLIC_KEY_HEX]
         Checks FILE's shape and signature, against Homestead's key by default.
+
+    python scripts/validated_versions.py bundle FILE
+        Checks FILE, the published list, and makes it the list built into the
+        image (server/homestead_validated_bundled.py), with its signature.
+        Refuses a list older than the one built in now.
 """
+import ast
 import base64
 import json
 import os
 import pathlib
+import pprint
 import secrets
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "server"))
 import homestead_ed25519 as ED25519  # noqa: E402
 import homestead_validated as VALIDATED  # noqa: E402
+
+BUNDLED = pathlib.Path(__file__).resolve().parents[1] / "server" / "homestead_validated_bundled.py"
 
 
 def keygen():
@@ -53,6 +62,23 @@ def verify(path, public=None):
     print(f"{path}: signed, generated {document['generated']}.")
 
 
+def bundle(path, module=BUNDLED):
+    try:
+        verify(path)
+    except ValueError as error:
+        sys.exit(f"{path} is not a usable version list: {error}")
+    document = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    module = pathlib.Path(module)
+    head, found, built_in = module.read_text(encoding="utf-8").partition("\nLIST = ")
+    if not found:
+        sys.exit(f"{module} has no LIST to replace.")
+    have = ast.literal_eval(built_in)["generated"]
+    if VALIDATED._when(document["generated"]) < VALIDATED._when(have):
+        sys.exit(f"{path} is of {document['generated']}, older than the built-in list of {have}. Nothing was changed.")
+    module.write_text(f"{head}{found}{pprint.pformat(document, width=118)}\n", encoding="utf-8", newline="")
+    print(f"{module}: refreshed from {path}, with its signature.")
+
+
 def main(argv):
     if argv[:1] == ["keygen"] and len(argv) == 1:
         return keygen()
@@ -60,6 +86,8 @@ def main(argv):
         return sign(argv[1])
     if argv[:1] == ["verify"] and len(argv) in (2, 3):
         return verify(*argv[1:])
+    if argv[:1] == ["bundle"] and len(argv) == 2:
+        return bundle(argv[1])
     sys.exit(__doc__)
 
 

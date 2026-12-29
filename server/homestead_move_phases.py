@@ -652,8 +652,10 @@ def _tick(move):
         # The move store, not the move: stop this pass with nothing written
         # (a ValueError below would end the move as failed).
         raise
-    except STATE.CLIENT.Unreachable as error:
-        _wait_or_give_up(move, str(error))
+    except (STATE.CLIENT.Unreachable, PLATFORM.Unread) as error:
+        # Unread is this cluster's own: what a Service needs for its address is
+        # not known yet. A ValueError, but asking again can succeed.
+        _wait_or_give_up(move, str(error)[:400])
     except (ValueError, PermissionError) as error:
         _finish(move, "failed", str(error)[:400])
     except urllib.error.HTTPError as error:

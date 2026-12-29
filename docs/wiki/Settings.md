@@ -194,7 +194,9 @@ hosts follow as soon as the first host passes those checks, still one at a time.
 The first host is then checked once, right after its restart, so a problem that
 starts later is not caught. A run keeps the wait it started with. If those
 checks keep passing and no new degraded or critical alert is raised in that
-time, the other hosts follow, one at a time. If a check fails, the run stops and
+time, the other hosts follow, one at a time. A host's waiting security updates
+do not count: new ones are published all the time, and they are what the run
+installs. If a check fails, the run stops and
 the other hosts keep what they run.
 
 During a host OS update, an administrator can open **Jobs**, select the
@@ -977,7 +979,9 @@ shutdown, with no person present:
   the rule then keeps the saved limit.
 
 Low battery (`LB`) and a forced shutdown (`FSD`) never start it: a UPS
-usually reports them with a minute or two of battery left.
+usually reports them with a minute or two of battery left. A disk being set up
+or erased when a limit is reached holds the shutdown for 2 minutes at most, and
+not at all when the UPS then reports one of those two.
 
 A shutdown can take up to 30 minutes, all on battery, so the time limit must
 leave the battery enough for it. The Cluster page card shows the countdown,

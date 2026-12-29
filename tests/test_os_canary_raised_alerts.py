@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import homestead_alerts as ALERTS
+import homestead_host_os as HOSTOS
 import homestead_os_canary as CANARY
 import homestead_vips as VIPS
 from fakes.kube import no_cluster
@@ -241,6 +242,45 @@ class RaisedAlertTests(unittest.TestCase):
         self.routine(20, T + 150)
         self.assertEqual("wait", self.watch(T + 200)[0])
         self.assertEqual("go", self.watch(END)[0])
+
+    # ---- updates waiting on a host are what the run installs, not a fault
+
+    def waiting(self, counts):
+        """The per-host alerts homestead_host_os gives for these waiting security updates."""
+        return HOSTOS.alert_facts({node: {"package_manager": "apt", "updates": [], "security": count}
+                                   for node, count in counts.items()})
+
+    def test_more_security_updates_on_a_host_still_to_come_do_not_stop_it(self):
+        # The daily package refresh on another host finds new fixes during the day.
+        self.looks(T - 600, T + 3600, self.waiting({"node-a": 12}), "hostos")
+        self.assertGreater(ALERTS.active()[0]["announced"], 0, "raised before the check")
+        self.looks(T + 3600, T + 3700, self.waiting({"node-a": 50}), "hostos")
+        self.assertIn("worsened", [e["phase"] for e in ALERTS.log(limit=5)["alerts"]], "the store calls it worse")
+        self.assertEqual("wait", self.watch(T + 3700)[0])
+        self.looks(END - 100, END, self.waiting({"node-a": 50}), "hostos")
+        self.assertEqual("go", self.watch(END)[0])
+
+    def test_security_updates_found_during_the_check_on_any_host_do_not_stop_it(self):
+        self.looks(T + 3600, T + 3700, self.waiting({"node-a": 3, "node-b": 2}), "hostos")
+        self.assertIn("raised", [e["phase"] for e in ALERTS.log(limit=5)["alerts"]])
+        self.assertEqual("wait", self.watch(T + 3700)[0], "also on the canary itself: new fixes were published")
+        self.looks(END - 100, END, self.waiting({"node-a": 3, "node-b": 2}), "hostos")
+        self.assertEqual("go", self.watch(END)[0])
+
+    def test_security_updates_found_as_the_check_ends_do_not_hold_it(self):
+        self.look(END - 10, self.waiting({"node-a": 4}), "hostos")
+        self.assertEqual(0, ALERTS.active()[0]["announced"], "still in its hold")
+        self.assertEqual("go", self.watch(END)[0], "the others need not wait for it to settle")
+
+    def test_a_bad_kernel_alert_in_the_same_category_still_stops_it(self):
+        self.look(T - 300, [], "validated")
+        self.looks(T + 100, T + 1000, [{"key": "validated:node-b:kernel", "category": "updates", "severity": "degraded",
+                                        "title": "node-b runs kernel 9.9.9, which breaks Longhorn volumes",
+                                        "signals": {"bad_kernel": 1}}], "validated")
+        self.assertGreater(ALERTS.active()[0]["announced"], 0, "raised")
+        verdict, words = self.watch(T + 1000)
+        self.assertEqual("stop", verdict)
+        self.assertIn("node-b runs kernel 9.9.9", words)
 
     # ---- the end of the day
 

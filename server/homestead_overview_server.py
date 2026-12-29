@@ -113,17 +113,14 @@ VMUSAGE_EVERY = 30
 
 def _sampler_round(state, now=None):
     """One turn of the sampler: each VM's disk traffic every VMUSAGE_EVERY s
-    on every replica, and on the leader the page snapshot's cycle (#705).
+    on every replica, on a thread of its own, and on the leader the page snapshot's cycle (#705).
     Returns how long to wait before the next turn."""
     now = time.monotonic() if now is None else now
     # Each VM's disk traffic is a count, and a rate needs two readings.
     # Every replica keeps its own, in memory, for the pages it answers.
     if now - state.get("usage", now - VMUSAGE_EVERY) >= VMUSAGE_EVERY:
         state["usage"] = now
-        try:
-            VMUSAGE.sample()
-        except Exception:
-            pass
+        VMUSAGE.sample_apart()
     # The pages' reads and the dashboard history are the leader's; a standby
     # replica's full scan of the cluster would be thrown away (#621).
     try:
@@ -215,6 +212,7 @@ def set_vm_monitoring(b):
     """How a VM is monitored: automatic, a port, a web page on a port, or off.
     An annotation on the VM, so it does not restart."""
     ns, name = _dns_name(b.get("ns"), "namespace"), _dns_name(b.get("name"), "VM name")
+    HOSTACCESS.require_vm_target(ns, name)
     mode = b.get("mode")
     # Automatic on a VM tries the usual ports; a port belongs to the other two.
     value = UPTIME.check_setting(mode, b.get("path"), b.get("port") if mode in ("tcp", "http") else None)
@@ -505,6 +503,7 @@ def set_schedule(b):
         path = f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"
     elif kind == "vm":
         name = _dns_name(b.get("name"), "VM name")
+        HOSTACCESS.require_vm_target(ns, name)
         path = f"/apis/kubevirt.io/v1/namespaces/{ns}/virtualmachines/{name}"
     else:
         raise ValueError("a schedule is for an app or a VM")

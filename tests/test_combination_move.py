@@ -773,6 +773,23 @@ class MoveTests(Store):
         self.chart["metadata"]["labels"]["homestead.io/managed"] = "true"
         return data, {"id": ident}
 
+    def test_a_kubernetes_step_waits_for_a_disk_change_and_then_starts_by_itself(self):
+        from fakes import disk_change
+        data, body = self.controller_plan()
+        draft = self.review()
+        self.call("start", body)
+        COMPONENTS._helmchart.side_effect = lambda name: data[self.chart_path] if name == COMPONENTS.SUC_CHART else None
+        with disk_change.running():
+            started = self.next(body["id"])
+            self.assertEqual("waiting", started["phase"], "the CDI step disturbs no drive")
+            self.settle(started["child"], draft["steps"][0])
+            self.next(body["id"])
+            held = self.next(body["id"])
+            self.assertEqual(("ready", "Setting up /dev/sdb is running on node-1. Start this when it has finished."),
+                             (held["phase"], held["message"]))
+        state = self.next(body["id"])
+        self.assertEqual("waiting", state["phase"], state["message"])
+
     def test_dev46_controller_review_continues_after_cdi_on_a_new_release(self):
         _, request = self.controller_pause()
         ident = request["id"]
@@ -1279,6 +1296,16 @@ class MoveTests(Store):
         self.assertIn("Conditional", state["message"])
         self.assertEqual(POLICY.POLICIES["validated"], POLICY.settings())
         self.assertFalse(M.COMBINATIONS.rows(POLICY.combination_catalog()))
+
+    def test_a_move_is_reviewed_from_the_signed_list_when_the_built_in_one_is_newer_or_the_same(self):
+        unsigned = {k: v for k, v in self.answer.items() if k != "signature"}
+        for name, built_in in (("same", unsigned), ("newer", newer("2026-12-08T00:00:00Z"))):
+            with self.subTest(name), patch.object(POLICY.BUNDLED, "LIST", built_in):
+                self.assertEqual(self.target, self.review()["target_pin"])
+        with patch.object(POLICY.BUNDLED, "LIST", newer("2026-12-08T00:00:00Z", platform_addons={
+                "multus": [{"version": self.target["parts"]["multus"], "status": "bad"}]})):
+            with self.assertRaises(ValueError):
+                self.review()
 
     def test_managed_move_does_not_accept_the_storage_modes_native_confirmation(self):
         self.live["parts"]["longhorn"] = "v1.12.0"

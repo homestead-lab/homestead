@@ -64,6 +64,7 @@ import time
 import urllib.parse
 
 import homestead_counters as COUNTERS
+import homestead_host_access as HOSTACCESS
 import homestead_kube as KUBE
 import homestead_leader_state as LEADER_STATE
 import homestead_names as NAMES
@@ -802,6 +803,7 @@ def target(b):
         return kind, ns, name, f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"
     if kind == "vm":
         name = _bound["dns_name"](b.get("name"), "VM name")
+        HOSTACCESS.require_vm_target(ns, name)
         return kind, ns, name, f"/apis/kubevirt.io/v1/namespaces/{ns}/virtualmachines/{name}"
     raise ValueError("outage actions are for an app or a VM")
 

@@ -3,6 +3,7 @@ import copy
 import json
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -132,6 +133,15 @@ class AllocationTests(unittest.TestCase):
         self.assertNotIn('lvextend ',A._script(ref));self.assertIn('resize2fs ',A._script(ref))
         self.tick();self.jobs['/apis/batch/v1/namespaces/lab/jobs/'+ref['job']]['status']={'succeeded':1}
         self.text=inventory(os_size=80);self.assertEqual(self.tick()['status'],'succeeded')
+    def test_another_job_starts_while_the_start_reads_the_host(self):
+        plan,started=self.plan(),[]
+        def other():started.append(OPS.start('smart-test','Test a drive',{'kind':'Node','name':'host-2'},'/nodes',{'node':'host-2'}))
+        def read(*args,**kwargs):
+            worker=threading.Thread(target=other,daemon=True);worker.start();worker.join(5)
+            self.assertTrue(started,'the job store was held while the host was read')
+            return self.text,''
+        with patch.object(A.HOST,'run',side_effect=read):self.begin(plan)
+        self.assertEqual({'smart-test',A.KIND},{i['kind'] for i in self.items()})
     def test_missing_or_tampered_helper_never_restarts_growth(self):
         item=self.begin();self.tick();self.jobs.clear()
         self.assertEqual(self.tick()['status'],'failed');self.assertEqual(len(self.writes),1)

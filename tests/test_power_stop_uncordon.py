@@ -71,6 +71,8 @@ class Case(unittest.TestCase):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # Last, so it runs first: a step may still be saving in the folder the cleanups above remove.
+        self.addCleanup(lambda: self.assertTrue(OPS.STEPS.wait(10), "a step of this test never ended"))
 
     def run_now(self, operation_id, power_plan, force, resumed=False):
         for step in self.before_job:

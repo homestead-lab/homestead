@@ -12,6 +12,7 @@ import time
 import homestead_api_v1 as API_V1
 import homestead_deploy_appstore as APPSTORE
 import homestead_helm as HELM
+import homestead_host_access as HOSTACCESS
 import homestead_icons as ICONS
 import homestead_vm_create as VM_CREATE
 import homestead_ipam as IPAM
@@ -59,6 +60,7 @@ def set_vm_logos(b):
     plans = []
     for item in items:
         ns, name = _dns_name(item.get("ns"), "namespace"), _dns_name(item.get("name"), "VM name")
+        HOSTACCESS.require_vm_target(ns, name)
         source, os_key = str(item.get("icon") or "").strip(), str(item.get("os") or "").strip()
         if source and not source.startswith(("https://", "http://")):
             raise ValueError("a logo is a public http:// or https:// address")
@@ -109,6 +111,10 @@ def vm_create_options():
     platform = PLATFORM.detect()
     rows = storage_classes()
     nodes = kget("/api/v1/nodes").get("items", [])
+    details, unread = _lan_networks()
+    network_options = VMNET.vm_network_options(NODES.node_temps())
+    if unread and not network_options.get("unread"):
+        network_options = {**network_options, "unread": unread}
     return {"harvester": platform.get("harvester", False), "cdi": platform.get("cdi", False),
             "distribution": platform.get("distribution", ""),
             "storage_classes": selectable_storage_classes(rows),
@@ -117,8 +123,8 @@ def vm_create_options():
             "images": VM_CREATE.list_vm_images() if platform.get("harvester") else [],
             "store": VMSTORE.choices() if (platform.get("harvester") or platform.get("cdi")) else [],
             "networks": vm_networks(),
-            "network_details": vm_network_details(),
-            "vm_network_options": VMNET.vm_network_options(NODES.node_temps()),
+            "network_details": details,
+            "vm_network_options": network_options,
             "subnets": vm_subnets(),
             "nodes": sorted(n["metadata"]["name"] for n in nodes),
             # The Hardware tab: CPU models every node offers, and KubeVirt's features.
@@ -130,6 +136,16 @@ def vm_create_options():
                 **({"evictionStrategy": "LiveMigrate"} if platform.get("harvester") else {})}}}}),
             # ISOs a CD-ROM can hold now.
             "isos": [{"name": v["name"], "file": v["file"]} for v in ISOS.volumes() if v["state"] == "ready"]}
+
+
+def _lan_networks():
+    """The VM networks, and why they could not be read. A failed read is not
+    "There is no LAN network yet" with a Create button, in New VM, New k3s
+    cluster or an app's LAN address (#620); no Multus API (a 404) is none."""
+    try:
+        return vm_network_details(strict=True), ""
+    except Exception:
+        return [], "Homestead could not read the LAN networks. Try again in a moment."
 
 
 def kubevirt_gates():
@@ -152,6 +168,7 @@ def api_vm_power(ns, name, action):
     # The API says force-off; the app and KubeVirt call it force-stop.
     action = "force-stop" if action == "force-off" else action
     body = {"ns": _dns_name(ns, "namespace"), "name": _dns_name(name, "VM name"), "action": action}
+    HOSTACCESS.require_vm_target(body["ns"], body["name"])
     if action in ("stop", "force-stop"):
         result = VM_REVIEW.reviewed_vm_power(body)
         _cache.pop("vms", None)

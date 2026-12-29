@@ -289,11 +289,14 @@ class HelperTests(unittest.TestCase):
         self.assertEqual([], self.reads)
 
     def test_the_signature_window_is_30_seconds(self):
-        now = int(time.time())
-        self.assertEqual(200, self.get("/", self.signed(b"GET /", str(now - 29)))[0])
-        self.assertEqual(200, self.get("/", self.signed(b"GET /", str(now + 29)))[0])
-        self.assertEqual(403, self.get("/", self.signed(b"GET /", str(now - 31)))[0])
-        self.assertEqual(403, self.get("/", self.signed(b"GET /", str(now + 31)))[0])
+        # A fixed clock the helper sees: the edges do not depend on the real
+        # time or on the fraction of the second the test happens to start in.
+        now = 1_800_000_000
+        self.smart.time = SimpleNamespace(time=lambda: float(now))
+        for offset, expected in ((-30, 200), (30, 200), (0, 200), (-31, 403), (31, 403)):
+            with self.subTest(offset=offset):
+                code = self.get("/", self.signed(b"GET /", str(now + offset)))[0]
+                self.assertEqual(expected, code)
 
     def test_the_health_check_needs_no_signature(self):
         self.assertEqual(200, self.get("/healthz")[0])

@@ -63,6 +63,7 @@ COVERED = {
     "homestead_ipam": "OutboundFetchTests.test_unifi_console",
     "homestead_move": "OutboundFetchTests.test_another_homestead",
     "homestead_validated": "OutboundFetchTests.test_validated_versions_list",
+    "homestead_vmusage": "test_vm_usage_reads.py OverASocketTests",
 }
 
 TOKEN = "t0ken"
@@ -384,6 +385,8 @@ class OutboundFetchTests(Served):
         self.addCleanup(folder.cleanup)
         VALIDATED.DATA_DIR, VALIDATED.fetch = folder.name, None
         self.quick(VALIDATED, "PUBLIC_KEY", ED25519.public_key(LIST_KEY).hex())
+        # LIST is newer than the built-in list, whenever that was last refreshed.
+        self.enterContext(mock.patch.dict(VALIDATED.BUNDLED.LIST, generated="2026-11-19T00:00:00Z"))
         self.quick(VALIDATED, "URL", f"https://{self.host}/validated-versions.json")
         now = 1_900_000_000
         self.assertIn("downloaded", VALIDATED.tick(now=now))

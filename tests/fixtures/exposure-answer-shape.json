@@ -27,6 +27,7 @@
     "path",
     "network",
     "signin",
+    "funnel",
     "via"
   ],
   "via": [
@@ -56,6 +57,7 @@
     "group": [
       "internet",
       "lan",
+      "tailnet",
       "unknown",
       "tunnel",
       "cluster"
@@ -83,7 +85,14 @@
       "lan_address",
       "lan_network",
       "ingress",
+      "tailnet",
+      "tailnet_ingress",
+      "funnel",
       "cluster_address"
+    ],
+    "path.funnel": [
+      "",
+      "not_known"
     ],
     "connector.state": [
       "not_read",
