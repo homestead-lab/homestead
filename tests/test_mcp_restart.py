@@ -34,6 +34,15 @@ class RestartTests(M.Base):
             "operation": {"id": "op1", "status": "queued", "ref": {"private": "internal"}}}))
         self.key = M.key(["read", "cluster:manage"], role="operator")
 
+    def test_read_network_counters_for_one_host(self):
+        import homestead_nodes as nodes
+        row = {"node": "h1", "available": True, "ports": [{"name": "eth0", "tx_timeouts": 0}]}
+        with mock.patch.object(nodes, "cached", return_value={"hosts": {"h1": row}}):
+            answer = self.call("get_host_network", {"node": "h1"}, M.key(["read"]))
+            self.assertEqual(answer["structuredContent"], row)
+            other = self.call("get_host_network", {"node": "missing"}, M.key(["read"]))
+            self.assertFalse(other["structuredContent"]["available"])
+
     def preview(self):
         return self.call("preview_host_restart", {"node": "h1"}, self.key)["structuredContent"]
 

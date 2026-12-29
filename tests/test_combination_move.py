@@ -395,6 +395,10 @@ class MoveTests(Store):
         self.enterContext(patch.object(ROLL, "_nodes", return_value={
             n: {"status":{"conditions":[{"type":"Ready","status":"True"}]}} for n in self.hosts}))
         self.enterContext(patch.object(ROLL, "_rebalancing", return_value=False))
+        # The rollout now reads live Longhorn volumes before it starts a host.
+        self.enterContext(patch.object(ROLL, "kget", side_effect={
+            ROLL.SHARE_HEALTH.LH + "volumes": {"items": []},
+        }.__getitem__))
         def announce(run):
             return OPS.start("os-rollout", ROLL.title(run), {"kind":"Node", "name":run["nodes"][0]},
                              "/nodes", dict(rollout=run["id"], **run["move"]))

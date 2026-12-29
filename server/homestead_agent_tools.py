@@ -885,6 +885,10 @@ TOOLS = [
     Tool("get_status", "Cluster status", "read", READ,
          "The cluster at a glance: nodes, containers, VMs and alerts, counted.", run=_v1("/api/v1/status")),
     Tool("list_nodes", "List hosts", "read", READ, "Every host with its health and use.", run=_v1("/api/v1/nodes")),
+    Tool("get_host_network", "Check host network ports", "read", READ,
+         "Link state, speed and counters for one host. tx_timeouts counts transmit stalls since the driver started. "
+         "A missing counter is unknown, not zero.",
+         {"node": NAME_ARG}, ["node"], run=_get("/api/nodes/ports", {"node": "node"})),
     Tool("preview_host_restart", "Review a managed host restart", "read", READ,
          "Check quorum, storage, workloads and blockers. Review one_copy_remaining with the user. "
          "Only an eligible host gets a review_token, valid for 30 minutes.",

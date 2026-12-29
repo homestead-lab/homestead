@@ -699,6 +699,10 @@
       if (offer === "raise") return { state: "raise", hosts: 2, volumes: rows.map(r => ({ ...r, from: 1, to: 2 })) };
       return { state: "none", hosts: 2, volumes: [] };
     },
+    "/api/storage/share-recovery/review": (url, init) => ({
+      label: JSON.parse(init.body).volume, healthy: true,
+    }),
+    "/api/storage/share-recovery": () => ({requested: false}),
     // What storage leaves behind (#932): none in the demo unless a check asks
     // for Released volumes ("released") or a stale session ("iscsi"), or both.
     "/api/storage/leftovers": () => {

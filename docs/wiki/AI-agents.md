@@ -108,6 +108,7 @@ Tools come in three classes:
 | `list_alerts` | What is wrong right now, as the app's bell shows it | `read` | read |
 | `get_job` | A background job by the id an action answered with | `read` | read |
 | `host_failure_forecast` | For every host: if it failed, whether the others would have room for what it runs, tier by tier, and how many StatefulSets would wait until their pod is deleted | `read` | read |
+| `get_host_network` | Check a host’s network links and transmit timeouts. A missing counter means the driver or probe did not report it. | `read` | read |
 | `preview_host_restart` | Review which workloads move, which volumes temporarily keep one healthy copy and what blocks a restart | `read` | read |
 | `restart_host` | Restart one host using its exact name, confirmation and current review. Follow the returned job with `get_job` | `cluster:manage` | destructive |
 | `host_failure_preview` | One host: if it went down, what stops, waits or moves and where, and why - apps, StatefulSets, VMs, volumes at risk and addresses | `read` | read |

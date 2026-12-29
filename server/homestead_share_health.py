@@ -78,7 +78,7 @@ def scan(read=None):
 def alerts():
     return [{"key": "share-heartbeat:" + r["volume"], "category": "degraded", "severity": "degraded",
              "title": r["label"] + " may block new connections", "body": r["reason"] + " " + REVIEW,
-             "href": "/cluster?section=health", "admins": True} for r in scan()]
+             "href": "/system/cluster?section=health", "admins": True} for r in scan()]
 
 
 def require_healthy(volumes, read):

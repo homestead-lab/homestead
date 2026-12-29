@@ -736,6 +736,7 @@ Needs is the role the tool's scope stands for. A destructive tool waits for a pe
 | `get_container_logs` | viewer | logs:read | read |  |
 | `get_container_settings` | viewer | read | read |  |
 | `get_filesystem_freeze` | viewer | read | read |  |
+| `get_host_network` | viewer | read | read |  |
 | `get_image_update_progress` | viewer | read | read |  |
 | `get_ip_addresses` | viewer | read | read |  |
 | `get_ip_record` | viewer | read | read |  |
@@ -780,6 +781,7 @@ Needs is the role the tool's scope stands for. A destructive tool waits for a pe
 | `preview_deploy` | operator | containers:manage | change |  |
 | `preview_edit_container` | operator | containers:manage | change |  |
 | `preview_edit_vm` | operator | vms:manage | change |  |
+| `preview_host_restart` | viewer | read | read |  |
 | `preview_k3s_cluster` | operator | vms:manage | change |  |
 | `preview_move_container` | operator | containers:manage | change |  |
 | `preview_priority_tiers` | viewer | read | read |  |
@@ -793,6 +795,7 @@ Needs is the role the tool's scope stands for. A destructive tool waits for a pe
 | `rebalance_storage` | operator | storage:manage | change |  |
 | `rebuild_volume` | operator | storage:manage | change |  |
 | `remove_old_volume_copy` | operator | storage:manage | destructive | admin |
+| `restart_host` | admin | cluster:manage | destructive | admin |
 | `restore_backup` | operator | storage:manage | destructive | admin |
 | `revert_to_snapshot` | operator | storage:manage | destructive | admin |
 | `rollback_container_image` | operator | containers:manage | change |  |
