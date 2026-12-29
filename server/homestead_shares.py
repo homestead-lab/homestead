@@ -347,6 +347,10 @@ def _commit(rows, credentials, config_obj, secret_obj, deployment):
         saved_secret = _save_credentials(credentials, secret_obj)
         saved_config = _save_config(rows, config_obj)
         return apply_samba(rows, credentials, deployment)
+    except ChangedMeanwhile:
+        # What is saved now includes the other change: putting this copy's
+        # settings back would leave them out of step with the server.
+        raise
     except Exception as error:
         # A Kubernetes 422 (or failed rollout) must not leave a phantom share
         # in the ConfigMap. The next request must see the same state as before.
@@ -360,7 +364,7 @@ def _commit(rows, credentials, config_obj, secret_obj, deployment):
             except Exception as failure:
                 recovery.append(str(failure))
         if recovery:
-            raise RuntimeError(f"{error}. The share settings could not be restored: "
+            raise RuntimeError(f"{str(error).rstrip('.')}. The share settings could not be restored: "
                                + "; ".join(recovery)) from error
         raise
 
@@ -690,7 +694,7 @@ def apply_samba(rows, credentials, deployment=None):
         "annotations", {})[NAMES.key("share-update-at")] = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     result = ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{name}", deployment)
-    _guard_rollout(previous, was_serving, name)
+    _guard_rollout(previous, was_serving, name, _template(result) or _template(deployment))
     return result
 
 
@@ -742,12 +746,28 @@ def reconcile_samba(image="", retry_recovery=False):
             rollback.setdefault("pending", {}).pop(claim, None)
             rollback.setdefault("restore_failures", {})[claim] = "The recovered volume could not start SMB. Check its mounts, then retry recovery."
         RECOVERY.write(previous, rollback)
-    ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", desired)
-    _guard_rollout(previous, was_serving, SAMBA_NAME)
+    written = ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", desired)
+    _guard_rollout(previous, was_serving, SAMBA_NAME, _template(written) or _template(desired))
     return {"state": "repaired", "shares": len(rows)}
 
 
-def _guard_rollout(previous, was_serving, name):
+class ChangedMeanwhile(ValueError):
+    """The shares were changed elsewhere while a change waited to start."""
+
+
+def _template(obj):
+    """The pod template of a Deployment as written, or None."""
+    return ((obj.get("spec") or {}).get("template")) if isinstance(obj, dict) else None
+
+
+def _not_put_back(why, blocker):
+    """The refusal, cause first, way out, then what Kubernetes said."""
+    said = blocker.rstrip(". ")
+    return ("Samba could not start with this change. " + why + ", so the previous shares were not put back. "
+            "Open the shares again and check them." + (f" Kubernetes said: {said}." if said else ""))
+
+
+def _guard_rollout(previous, was_serving, name, written):
     """Put the old shares back if the new spec cannot start.
 
     Samba uses the Recreate strategy because its claims are mostly
@@ -755,6 +775,13 @@ def _guard_rollout(previous, was_serving, name):
     anything. A share that cannot be mounted would therefore take every
     working share down with it. If Samba was serving before the change, it has
     to be serving after it — otherwise the change is reverted and refused.
+
+    written is the pod template this change wrote. Another copy of Homestead
+    can change the SMB server while this one waits, and the put-back must not
+    undo that: it goes ahead only while the template is still the one written
+    (a Deployment removed meanwhile is a change too). Not
+    the generation or the resourceVersion: an annotation write (the leader's
+    recovery note) moves both and changes no share.
     """
     if not was_serving:
         return ""
@@ -764,11 +791,25 @@ def _guard_rollout(previous, was_serving, name):
             return ""
         time.sleep(1.5)
     blocker = _samba_blocker()
-    live = KUBE.get_optional(f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{name}", read=kget)
-    if live and previous:
-        restored = copy.deepcopy(previous)
-        restored["metadata"]["resourceVersion"] = live["metadata"].get("resourceVersion", "")
-        ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{name}", restored)
+    path = f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{name}"
+    if previous:
+        # Twice: a status write by the controller between the read and the
+        # put-back can move the resourceVersion (409) and changes no share.
+        for _ in range(2):
+            live = KUBE.get_optional(path, read=kget)
+            if live is None or _template(live) != written:
+                raise ChangedMeanwhile(_not_put_back("The SMB server was changed elsewhere meanwhile", blocker))
+            restored = copy.deepcopy(previous)
+            restored["metadata"]["resourceVersion"] = live["metadata"].get("resourceVersion", "")
+            try:
+                ksend("PUT", path, restored)
+                break
+            except urllib.error.HTTPError as error:
+                if error.code != 409:
+                    raise
+                error.close()
+        else:
+            raise ChangedMeanwhile(_not_put_back("The SMB server kept being updated", blocker))
     raise ValueError("Samba could not start with this change, so the previous shares were "
                      "restored" + (f": {blocker}" if blocker else "."))
 
