@@ -53,7 +53,7 @@ class DashboardHistoryApiTests(unittest.TestCase):
                     mock.patch.object(server.LEADER, "is_leader", return_value=leading), \
                     mock.patch.object(server.OVERVIEW_ROUTES, "get_overview", return_value=overview(17)), \
                     mock.patch.object(server.HISTORY, "record_live", wraps=server.HISTORY.record_live) as record, \
-                    mock.patch.object(server.VMUSAGE, "sample") as vm_sample, \
+                    mock.patch.object(server.VMUSAGE, "sample_apart") as vm_sample, \
                     mock.patch.object(server, "beat"), \
                     mock.patch.object(server.OVERVIEW_ROUTES, "page_builders", overview_only), \
                     mock.patch.object(server.OVERVIEW_ROUTES, "page_inputs", dict), \
@@ -77,7 +77,7 @@ class DashboardHistoryApiTests(unittest.TestCase):
                     mock.patch.object(server.LEADER, "is_leader", return_value=leading), \
                     mock.patch.object(server.OVERVIEW_ROUTES, "get_overview", return_value=overview(17)) as scan, \
                     mock.patch.object(server.HISTORY, "record_live"), \
-                    mock.patch.object(server.VMUSAGE, "sample") as vm_sample, \
+                    mock.patch.object(server.VMUSAGE, "sample_apart") as vm_sample, \
                     mock.patch.object(server.OVERVIEW_ROUTES, "beat") as beat, \
                     mock.patch.object(server.OVERVIEW_ROUTES, "page_builders", overview_only), \
                     mock.patch.object(server.OVERVIEW_ROUTES, "page_inputs", dict), \

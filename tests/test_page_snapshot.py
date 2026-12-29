@@ -402,7 +402,7 @@ class LoopTests(unittest.TestCase):
         import server
         OV = server.OVERVIEW_ROUTES
         samples, live, beats = [], [], []
-        self.enterContext(mock.patch.object(OV.VMUSAGE, "sample", lambda: samples.append(1)))
+        self.enterContext(mock.patch.object(OV.VMUSAGE, "sample_apart", lambda: samples.append(1)))
         self.enterContext(mock.patch.object(OV.HISTORY, "record_live", lambda overview: live.append(overview)))
         self.enterContext(mock.patch.object(OV, "beat", lambda *a, **k: beats.append(a)))
         self.enterContext(mock.patch.object(OV, "page_builders", lambda: self.builders))

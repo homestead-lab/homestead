@@ -56,13 +56,12 @@ HELPER = "homestead_fetch.get(url, limit=..., seconds=...), or homestead_fetch.r
 READS = {
     # Trusted public hosts (GitHub, distribution mirrors, Cloudflare Access) and the
     # UniFi console and another Homestead (move): gone, read through homestead_fetch.get.
-    # The API server and in-cluster peers (Longhorn, virt-handler, own probes).
+    # The API server and in-cluster peers (Longhorn, own probes).
     # homestead_kube._request: gone with #1047 / #1050 (read under the request deadline).
     # homestead_workloads.logs: capped at LOG_BYTES on dev since #986.
     ("homestead_longhorn_jobs.py", "_backend"): 2,
     ("homestead_revert.py", "_backend"): 2,
     ("homestead_smart.py", "_request"): 2,
-    ("homestead_vmusage.py", "_fetch"): 1,
     ("homestead_cluster_shutdown.py", "main.request"): 1,
     ("homestead_power_handoff.py", "main.request"): 1,
     # homestead_fleet._json: gone with #1051 (homestead_fetch.read).
