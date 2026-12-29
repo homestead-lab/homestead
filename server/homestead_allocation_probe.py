@@ -3,6 +3,7 @@ import base64
 import copy
 import re
 import secrets
+import time
 import urllib.error
 
 import homestead_allocation_auth as AUTH
@@ -18,6 +19,13 @@ capacity_check = None
 NS = "lab"
 VERSION = ""
 hosts = evidence = None
+# How long an update waits for the probe's rollout. Kubernetes restarts the
+# probe one host at a time: about 35 s each on a real cluster, more where the
+# image takes long to pull. MOST ends it on a large cluster with a host down.
+LOOK_EVERY = 10
+WAIT_BASE, WAIT_PER_HOST, WAIT_MOST = 120, 60, 3600
+CAPACITY_EVERY, CAPACITY_TRIES = 60, 3
+WAITS = ("waiting", "standby", "unread", "uncounted")
 
 
 def bind(kget, ksend, namespace, capacity=None, version="", current_hosts=None, inspect=None):
@@ -176,9 +184,24 @@ def configure(body, version, *, preview=False):
     return {"enabled": enabled, "detail": "Allocation collector settings saved. The probe pods are restarting. Apps were not changed."}
 
 
-def reconcile(version):
-    """Only update an already opted-in helper; no new host access or mounts."""
-    obj = read(_path())
+def _rolled_out(obj):
+    """Whether every probe pod is the current one and ready. Just after a
+    change the old pods are all still ready, so ready alone is not enough."""
+    state = obj.get("status") or {}
+    wanted = state.get("desiredNumberScheduled", 0)
+    return (state.get("observedGeneration") == obj["metadata"].get("generation")
+            and state.get("numberReady", 0) == wanted and state.get("updatedNumberScheduled", 0) == wanted)
+
+
+def reconcile(version, leads=lambda: True):
+    """Only update an already opted-in helper; no new host access or mounts.
+    Only the copy of Homestead that leads (leads()) writes."""
+    try:
+        obj = read(_path())
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        return {"state": "removed", "detail": "The node probe is not installed, so there is no helper to update"}
     template = obj["spec"]["template"]
     annotations = template.get("metadata", {}).get("annotations") or {}
     rows = template["spec"]["containers"]
@@ -194,18 +217,68 @@ def reconcile(version):
     meta = obj["metadata"]
     if not meta.get("uid") or not meta.get("resourceVersion") or meta.get("deletionTimestamp"):
         raise ValueError("The probe changed, so the helper was not updated")
-    state = obj.get("status") or {}
-    if state.get("observedGeneration") != meta.get("generation") or state.get("numberReady") != state.get("desiredNumberScheduled"):
-        return {"state": "waiting", "detail": "Waiting for node monitoring to finish restarting before updating VM placement checks"}
-    check = capacity_check(obj, template) if capacity_check else {"blocked": True}
+    count = (obj.get("status") or {}).get("desiredNumberScheduled", 0)
+    if not _rolled_out(obj):
+        return {"state": "waiting", "hosts": count, "detail": "Not every node monitoring pod had restarted in time, "
+                "so the helper was not updated. Homestead tries again when it next starts."}
+    standby = {"state": "standby", "hosts": count,
+               "detail": "This copy of Homestead does not lead, so it did not update the helper."}
+    if not leads():
+        return standby
+    try:
+        check = capacity_check(obj, template) if capacity_check else {"blocked": True}
+    except Exception as error:
+        return {"state": "uncounted", "hosts": count, "detail": "The hosts' capacity could not be checked, so the helper was not updated. "
+                f"Homestead tries again when it next starts. ({str(error)[:160] or type(error).__name__})"}
     if check["blocked"] or check.get("warnings"):
         return {"state": "review", "detail": "Review VM placement checks to update the helper: node capacity needs attention"}
-    write("PATCH", _path(), [
-        {"op": "test", "path": "/metadata/uid", "value": meta["uid"]},
-        {"op": "test", "path": "/metadata/resourceVersion", "value": meta["resourceVersion"]},
-        {"op": "replace", "path": f"/spec/template/spec/containers/{index}/image", "value": desired}],
-        ctype="application/json-patch+json")
+    if not leads():             # the check reads the whole cluster, which takes a while
+        return standby
+    try:
+        write("PATCH", _path(), [
+            {"op": "test", "path": "/metadata/uid", "value": meta["uid"]},
+            {"op": "test", "path": "/metadata/resourceVersion", "value": meta["resourceVersion"]},
+            {"op": "replace", "path": f"/spec/template/spec/containers/{index}/image", "value": desired}],
+            ctype="application/json-patch+json")
+    except Exception as error:
+        return {"state": "unconfirmed", "detail": "The helper's update was not confirmed, and it is not sent again. "
+                f"Open VM placement checks to see which release it runs. ({str(error)[:160] or type(error).__name__})"}
     return {"state": "updated", "detail": "VM placement helper image updated. The probe pods are restarting."}
+
+
+def follow_rollout(version, leads, activity):
+    """reconcile() once the probe's rollout has finished, within a time that
+    grows with the hosts. Until then a look reads one object, every LOOK_EVERY
+    seconds; no lock is held between looks (activity() is entered for each).
+    A copy that does not lead waits too, as it may be the leader by the time
+    the rollout ends. A look the API does not answer is one more to wait. The
+    capacity check reads the whole cluster, so one that fails is tried
+    CAPACITY_TRIES times in all, CAPACITY_EVERY seconds apart, also when that
+    takes longer than the limit. A write is only ever sent once. The answer
+    says why the wait ended; "removed" only for a probe seen during it."""
+    began, hosts, tries, seen = time.monotonic(), 0, 0, False
+    while True:
+        try:
+            with activity():
+                result = reconcile(version, leads)
+        except Exception as error:
+            result = {"state": "unread", "detail": "The node probe could not be checked, so the helper was not updated. "
+                      f"Homestead tries again when it next starts. ({str(error)[:160] or type(error).__name__})"}
+        if result["state"] == "removed" and not seen:
+            return {**result, "state": "absent"}
+        seen = seen or result["state"] != "unread"
+        uncounted = result["state"] == "uncounted"
+        tries += uncounted
+        if result["state"] not in WAITS or tries == CAPACITY_TRIES:
+            return result
+        hosts = result.get("hosts", hosts)
+        pause = CAPACITY_EVERY if uncounted else LOOK_EVERY
+        limit = min(WAIT_BASE + WAIT_PER_HOST * hosts, WAIT_MOST)
+        if tries:
+            limit += (CAPACITY_TRIES - 1) * CAPACITY_EVERY
+        if time.monotonic() - began + pause > limit:
+            return result
+        time.sleep(pause)
 
 
 def overview():
