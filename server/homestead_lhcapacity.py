@@ -295,6 +295,29 @@ def salvage_blocked(volumes, replicas, lhnodes, own_claims=()):
     return sorted(out, key=lambda row: (not row["own"], row["claim"]))
 
 
+def restart_pressure(exposed, survivors, nodes):
+    """Only the engine-confirmed copies on ready hosts outside the drain count.
+
+    A normal two-copy volume can be healthy now and lose its only path to
+    automatic recovery during a rebuild. Match disk UUIDs, never path alone.
+    """
+    pressured = set()
+    for node in nodes:
+        for disk in ((node.get("status") or {}).get("diskStatus") or {}).values():
+            if disk.get("diskUUID") and any(c.get("type") == "Schedulable" and c.get("status") == "False"
+                                            and c.get("reason") == "DiskPressure" for c in disk.get("conditions") or []):
+                pressured.add((node["metadata"]["name"], disk["diskUUID"]))
+    blocked = []
+    for row in exposed:
+        remaining = survivors.get(row["name"])
+        if remaining and remaining <= pressured:
+            host = next(iter(remaining))[0]
+            blocked.append(f"{row['claim']} would rely on {host} alone. Low disk space there would prevent "
+                           "automatic recovery if that copy stopped responding. Free space on that disk or "
+                           "move a copy to another host in Volumes before continuing.")
+    return blocked
+
+
 def pressure_recovery(volumes, replicas, nodes, minimal=None):
     """Report an existing fault only when all recorded data copies are on identified pressure-blocked disks."""
     disks = {}
@@ -324,6 +347,10 @@ def pressure_recovery(volumes, replicas, nodes, minimal=None):
         found = {}
         for replica in by_volume.get(volume["metadata"]["name"], []):
             r = replica.get("spec") or {}
+            # Longhorn auto-salvage skips a failed rebuild without healthyAt.
+            # Its target disk says nothing about the last usable source.
+            if r.get("failedAt") and r.get("healthyAt") == "" and not replica.get("metadata", {}).get("deletionTimestamp"):
+                continue
             disk = disks.get((r.get("nodeID"), r.get("diskID")))
             if (not disk or not r.get("failedAt") or not r.get("healthyAt") or r.get("active") is False
                     or replica.get("metadata", {}).get("deletionTimestamp")):

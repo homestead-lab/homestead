@@ -230,4 +230,7 @@ test("a faulted volume names the disk blocking recovery before reporting missing
   assert.equal(c.volumeProblem(row).line, detail);
   assert.match(c.volumeHealthCell(row), /Recovery blocked by disk space/);
   assert.ok(c.volumeHealthCell(row).includes(detail));
+  const unknown = c.volumeProblem({...row, recovery_block:null});
+  assert.equal(unknown.chip, "Recovery needed");
+  assert.match(unknown.line, /Keep the existing copies/);
 });

@@ -250,7 +250,10 @@ class FactTests(unittest.TestCase):
         self.assertIn("Rebuild it now", off["body"].replace("rebuild it now", "Rebuild it now"))
         on = R.alert_facts({"enabled": True, "short": [row]})[0]
         self.assertIn("offline", on["body"])
-        self.assertEqual("critical", R.alert_facts({"enabled": True, "short": [{**row, "whole": 0, "hosts": []}]})[0]["severity"])
+        failed = R.alert_facts({"enabled": True, "short": [{**row, "whole": 0, "hosts": []}]})[0]
+        self.assertEqual("critical", failed["severity"])
+        self.assertIn("Keep the existing copies", failed["body"])
+        self.assertIn("disk space", failed["body"])
 
 
 if __name__ == "__main__":
