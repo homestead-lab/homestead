@@ -89,7 +89,8 @@ function storageDiskRows(storage, volumes, inventory) {
         snapshots:split ? layers.snapshots / gib : null, system:split ? layers.system / gib : null,
         pending:split ? layers.merging / gib : null,
         state:v.robustness === "faulted" ? "Offline" : c.rebuilding ? "Rebuilding" : !good ? "Unconfirmed copy" : "",
-        files:v.filesystem?.used_gb ?? v.last_filesystem?.used_gb, previous:!v.filesystem});
+        files:v.filesystem?.used_gb ?? v.last_filesystem?.used_gb,
+        capacity:(v.filesystem ?? v.last_filesystem)?.capacity_gb, previous:!v.filesystem});
     }
   }
   for (const d of disks) {
@@ -206,19 +207,26 @@ function storageSpacePanel(d) {
     ["combined","Total only",d.unsplit],["other","Other or unmeasured",d.other]];
   const legend = [...groups,["free","Free",d.free]].filter(([key,,n])=> n>0 || key==="free").map(([key,label,n]) =>
     `<div><span><i class="space-${key}"></i>${label}</span><b>${size(n)}</b></div>`).join("");
-  const max = Math.max(1,...d.rows.map(r=>r.amount || 0));
   const lines = d.rows.map(r=>{
+    // The filesystem is shared by all copies. Only its reported capacity
+    // determines fullness, independently of replication and snapshot costs.
+    const measured = Number.isFinite(r.files) && Number.isFinite(r.capacity) &&
+      r.capacity>0 && r.files>=0 && r.files<=r.capacity;
+    const pct = measured ? 100*r.files/r.capacity : null;
+    const usage = (r.previous && Number.isFinite(r.files) ? "Last seen · " : "") + (measured ?
+      `${pct.toFixed(1)}% full · ${size(r.files)} of ${size(r.capacity)}` :
+      Number.isFinite(r.files) ? `Files ${size(r.files)}` : "File usage unavailable");
+    const cost = r.amount===null ? "Disk use unknown" : `${r.partial?"At least ":""}${size(r.amount)} on disk`;
     const hints = [r.ns && esc(r.ns),r.copies ? r.copies.length+" "+(r.copies.length===1?"copy":"copies") : "", r.state,
-      Number.isFinite(r.files) ? `${r.previous ? "Last seen" : "Files"} ${size(r.files)}${r.copies?.length>1 ? " per copy" : ""}` : "",
       r.extra>0 ? `${size(r.extra)} other volume data` : "",
       r.snapshots === null && r.amount>0 ? 'Snapshot breakdown unavailable' : ""].filter(Boolean);
     const snapshots = r.snapshots || 0;
-    const role = r.fileEstimate === null ? "combined" : "current";
     return `<div class="space-line">
-      <button type="button" class="space-open" aria-label="Open ${esc(r.name)} details" onclick="openDetails('volume',${jsq(r.key)},'overview')">
+      <button type="button" class="space-open" aria-label="Open ${esc(r.name)} details · ${usage} · ${cost}" onclick="openDetails('volume',${jsq(r.key)},'overview')">
         <span class="space-pair"><span class="space-link">${esc(r.name)} ›</span>
-          <strong>${r.partial?"At least ":""}${size(r.amount)}</strong></span>
-        ${r.amount > 0 ? `<span class="space-meter mini" aria-hidden="true"><span class="space-${role}" style="width:${100*(r.fileEstimate ?? r.amount)/max}%"></span><span class="space-snap" style="width:${100*(r.extra || 0)/max}%"></span></span>` : ""}
+          <strong>${cost}</strong></span>
+        <span class="space-usage">${measured ? `<span class="space-meter mini" aria-hidden="true"><span class="space-current" style="width:${pct.toFixed(2)}%"></span></span>` : ""}
+          <span>${usage}</span></span>
       </button>
       <div class="space-meta"><div class="space-sub">${hints.join(" · ")}</div>
         <button type="button" class="space-link" aria-label="Snapshots for ${esc(r.name)}" onclick="openDetails('volume',${jsq(r.key)},'snapshots')">Snapshots</button>
@@ -233,7 +241,7 @@ function storageSpacePanel(d) {
         </div></details>` : ""}</div>
       </div>`;
   }).join("");
-  return `<section class="card space-panel" id="storageDisk" tabindex="-1">
+  return `<section class="card flat space-panel" id="storageDisk" tabindex="-1">
     <div class="space-pair"><h2>${d.cluster ? "Whole cluster" : esc(d.node)+" · "+storagePaths(d)}</h2>${d.known ? `<strong>${(100*d.used/d.capacity).toFixed(1)}% used</strong>` : ""}</div>
     ${d.known ? `<div class="space-sub">${size(d.used)} used of ${size(d.capacity)}${d.cluster ? " across all storage disks" : " · "+(d.floor === null ? "Minimum unknown" : size(d.floor)+" minimum free")}</div>
       ${storageMeter(d)}<div class="space-legend">${legend}</div>` : "<p>Disk usage unavailable.</p>"}
@@ -279,7 +287,7 @@ function paintStorageOverview(data) {
         ${selected.cluster ? "Whole cluster" : `<span>${esc(selected.node)}</span>${storageDriveLabel(selected)}`}
         <span>Choose drive</span>
       </button>
-      <section class="card space-list" id="storageChoices">
+      <section class="card flat space-list" id="storageChoices">
       <button type="button" class="space-choice space-all" aria-pressed="${selected===cluster}" onclick="selectStorageDisk(-1)"><span class="space-pair"><b>Whole cluster</b><strong>${cluster.known ? storageSize(cluster.free)+" free" : ""}</strong></span></button>
       ${list}
       <div class="space-sub">Each bar shows a storage location. The marker shows how much space to keep free.</div></section>
