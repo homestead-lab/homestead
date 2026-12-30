@@ -32,13 +32,36 @@ test("counts physical copies once, keeps per-disk limits, and never adds file us
 });
 
 test("data in the oldest layer still counts as files, even when every byte is in a snapshot",()=>{
-  const media={...first,filesystem:{used_gb:564.4},space_bytes:{head:0,snapshots:581.65*gib}};
+  const media={...first,filesystem:{used_gb:564.4,capacity_gb:983.2},space_bytes:{head:0,snapshots:581.65*gib}};
   const big=node=>({...disk(node,100),capacity_bytes:1000*gib});
   const c=scope.storageDiskRows({disks:[big("a"),big("b")]},[media]).cluster;
   assert.equal(c.fileEstimate,1128.8);
   assert.equal(c.extra,34.5);
-  assert.match(scope.storageSpacePanel(c),/Files 564.4 GiB per copy · 34.5 GiB other volume data/);
+  const html=scope.storageSpacePanel(c);
+  assert.match(html,/57.4% full · 564.4 GiB of 983.2 GiB/);
+  assert.match(html,/1,163.3 GiB on disk/);
+  assert.match(html,/34.5 GiB other volume data/);
   assert.equal(c.fileEstimate+c.extra+c.other,c.used);
+});
+
+test("volume bars measure filesystem capacity even on a single disk, independent of other rows",()=>{
+  const frigate={...first,filesystem:{used_gb:355.6,capacity_gb:491.1},space_bytes:{head:359*gib,snapshots:220*gib}};
+  const st=scope.storageDiskRows({disks:[disk("a",10),disk("b",10)]},[frigate]);
+  for (const panel of [st.cluster,...st.disks]) {
+    const html=scope.storageSpacePanel(panel);
+    assert.match(html,/card flat space-panel/);
+    assert.match(html,/72.4% full · 355.6 GiB of 491.1 GiB/);
+    assert.match(html,/space-usage[\s\S]*?width:72.41%/);
+  }
+});
+
+test("unknown capacity has no invented gauge and a previous reading stays labelled",()=>{
+  for(const fs of [null,{used_gb:6,capacity_gb:0},{used_gb:12,capacity_gb:10},{used_gb:0,capacity_gb:10}]){
+    const v={...first,filesystem:null,last_filesystem:fs};
+    const html=scope.storageSpacePanel(scope.storageDiskRows({disks:[disk("a",50),disk("b",50)]},[v]).cluster);
+    if(fs?.used_gb===0) assert.match(html,/Last seen · 0.0% full/);
+    else assert.doesNotMatch(html,/space-meter mini|% full/);
+  }
 });
 
 test("a local copy estimate overrun does not erase the cluster breakdown",()=>{
