@@ -3,10 +3,10 @@
   const size = n => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + " GiB"
     : n ? Math.ceil(n / 2 ** 20) + " MiB" : "0 B";
   const label = v => (v.namespace ? v.namespace + "/" : "") + v.claim;
-  const has = (v, action) => v.actions.includes(action);
+  const has = (v, action) => v.actions.includes(action) && !(action === "snapshot" && v.saved?.length);
   const issue = v => v.reason || v.warning;
   const forPrep = (rows, take) => rows.flatMap(v => {
-    const action = take && has(v,"snapshot") && !v.saved?.length ? "snapshot" : has(v,"check") ? "check" : "";
+    const action = take && has(v,"snapshot") ? "snapshot" : has(v,"check") ? "check" : "";
     return action ? [{v,action}] : [];
   });
   const back = () => UI.button("Back", "modalBack()", { attrs: 'data-dialog-dismiss="true"' });

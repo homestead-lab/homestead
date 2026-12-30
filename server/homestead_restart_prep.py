@@ -155,7 +155,10 @@ def _inspect(row, v, replicas, engines, snapshots, disks, settings):
         raise ValueError("Longhorn is calculating checksums. Check again later.")
     if missing:
         row["actions"].append("check")
-    if head >= GIB:
+    if saved:
+        row["warning"] = ("A restart snapshot is still here. After all hosts and copies recover, "
+                          "review cleanup before taking another.")
+    elif head >= GIB:
         max_count = int(sp.get("snapshotMaxCount") or 0)
         max_size = int(sp.get("snapshotMaxSize") or 0)
         if margin < max(2 * GIB, head):
@@ -272,6 +275,8 @@ def _approved(row, cfg, consent):
     action = cfg.get("action")
     if action not in ("check", "snapshot") or not isinstance(cfg.get("volume"), str) or not cfg["volume"]:
         raise ValueError("Select a volume and a preparation method.")
+    if action == "snapshot" and row.get("saved"):
+        raise ValueError("Review the previous restart snapshot before taking another.")
     if action not in row.get("actions", []) or cfg.get("token") != row["token"] or cfg.get("node") != row["node"]:
         raise ValueError(CHANGED)
     if action == "snapshot" and consent is not True:
@@ -294,8 +299,6 @@ def _batch(lh, cfg, *, move_id=None):
     queue = []
     for i in items:
         row = rows.get(i["volume"], {})
-        if i.get("action") == "snapshot" and row.get("saved"):
-            raise ValueError("Review the previous restart snapshot before taking another.")
         queue.append(_approved(row, i, cfg.get("create_snapshot")))
     ref = queue.pop(0)
     ref.update(pending=queue, total=len(items), creates=any(i["action"] == "snapshot" for i in items))
