@@ -126,7 +126,7 @@ function storageSpacePanel(d) {
     const snapshots = r.snapshots || 0;
     const role = r.snapshots === null ? "combined" : "current";
     return `<div class="space-line"><div class="space-pair">
-      <button type="button" class="space-link" onclick="openOperation(${jsq("/volumes?find="+encodeURIComponent(r.name))})">${esc(r.name)} ↗</button>
+      <button type="button" class="space-link" onclick="openOperation(${jsq("/volumes?find="+encodeURIComponent(r.name))})">${esc(r.name)} →</button>
       <strong>${r.partial?"At least ":""}${size(r.amount)}</strong></div>
       ${r.amount > 0 ? `<div class="space-meter mini" aria-hidden="true"><span class="space-${role}" style="width:${100*(r.amount-snapshots)/max}%"></span><span class="space-snap" style="width:${100*snapshots/max}%"></span></div>` : ""}
       <div class="space-sub">${hints.join(" · ")}</div>
