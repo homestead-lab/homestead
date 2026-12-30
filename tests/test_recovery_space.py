@@ -99,6 +99,36 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(all(n["spec"]["allowScheduling"] for n in self.nodes))
         self.assertNotIn(SPACE.WINDOW, SPACE.annotations(self.setting))
 
+    def test_partial_pause_releases_only_our_own_pause(self):
+        self.enable()
+        self.tick(0)
+
+        def fail_second(method, path, body, **kwargs):
+            if path.endswith("/two"):
+                raise TimeoutError()
+            return self.send(method, path, body, **kwargs)
+
+        with self.assertRaises(TimeoutError):
+            SPACE.tick(self.read, fail_second, CAP.pressure_recovery, 20)
+        self.assertEqual(self.setting["value"], "20")
+        self.assertFalse(self.nodes[0]["spec"]["allowScheduling"])
+        self.nodes[1]["spec"]["allowScheduling"] = False
+        self.tick(40)
+        self.assertTrue(self.nodes[0]["spec"]["allowScheduling"])
+        self.assertFalse(self.nodes[1]["spec"]["allowScheduling"])
+        self.assertNotIn(SPACE.WINDOW, SPACE.annotations(self.setting))
+
+    def test_no_snapshot_while_open_even_on_a_roomy_disk(self):
+        self.enable()
+        self.tick(0, 20, 40)
+        self.replicas[0]["spec"]["failedAt"] = ""
+        self.disk["storageAvailable"] = 60
+        with self.assertRaisesRegex(ValueError, "while storage recovers"):
+            SPACE.guard_snapshot(self.read, "plex")
+        self.volumes.clear()
+        self.tick(60, 80)
+        SPACE.guard_snapshot(self.read, "plex")
+
     def test_ambiguous_or_unsafe_fails_closed(self):
         self.enable()
         for free in [0, 5, 21, None]:

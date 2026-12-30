@@ -29,6 +29,7 @@ import homestead_vm_mutation_job as MUTATION
 import homestead_vm_write as WRITE
 import homestead_unraid_vms as UVMS
 from fakes.kube import Kube
+from fakes.snapshot_space import with_space
 
 NOW = 1_800_000_000
 HOUR, DAY = 3600, 86400
@@ -229,6 +230,11 @@ def target_configured():
 
 
 class BackUpNowTests(BoundToFake):
+    def fake(self, *objects):
+        kube = super().fake(*objects)
+        LH.bind(with_space(KUBE.kget), KUBE.ksend, {})
+        return kube
+
     def setUp(self):
         super().setUp()
         self.enterContext(target_configured())
