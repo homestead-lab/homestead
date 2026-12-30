@@ -1192,6 +1192,7 @@ html[data-theme="light"] .modalbox[data-context="snapshot-files"] .ui-steps .cur
 .snapshot-actions{grid-column:2;grid-row:1/span 2;justify-self:end;min-width:0}
 .snapshot-actions .actionbar{flex-wrap:wrap;justify-content:flex-end}
 .snapshot-tools details{grid-column:1/-1;font-size:12px;line-height:1.5}
+.snapshot-tools details:not([open]) .snapshot-facts{display:none}
 .snapshot-tools summary{color:var(--tone-link);cursor:pointer;width:fit-content;padding:2px 0}
 .snapshot-facts{margin-top:6px;padding:12px;border-radius:10px;background:var(--line);color:var(--mut)}
 .snapshot-facts dl{margin:8px 0;display:grid;grid-template-columns:auto 1fr;gap:5px 12px}
@@ -1201,7 +1202,7 @@ html[data-theme="light"] .modalbox[data-context="snapshot-files"] .ui-steps .cur
   .snapshot-heading strong{margin-left:auto}
   .snapshot-content{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:10px 0}
   .snapshot-tools{display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center;justify-content:space-between}
-  .snapshot-tools details[open]{width:100%}
+  .snapshot-tools details[open]{flex:1 0 100%;min-width:0}
   .snapshot-tools summary{padding:6px 0}
   .snapshot-actions{margin-left:auto}
   .snapshot-facts dl{grid-template-columns:1fr;gap:2px}
