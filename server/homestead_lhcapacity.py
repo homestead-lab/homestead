@@ -24,6 +24,7 @@ import homestead_drain_blockers as BLOCKERS
 import homestead_operations as OPS
 import homestead_routes
 import homestead_kube as KUBE
+import homestead_recovery_space as RECOVERY_SPACE
 import homestead_self as SELF
 
 kget = ksend = None
@@ -502,8 +503,12 @@ def orphan_auto_removal():
 
 
 def settings():
+    try:
+        normal, low, window = RECOVERY_SPACE.policy(kget(RECOVERY_SPACE.SETTING))
+    except Exception:
+        normal, low, window = _int(_setting(MINIMAL, 25), 25), None, None
     return {"over_provisioning": _int(_setting(OVER, 100), 100),
-            "minimal_available": _int(_setting(MINIMAL, 25), 25),
+            "minimal_available": normal, "recovery_minimum": low, "recovery_active": bool(window),
             "node_down": _setting(NODE_DOWN, "do-nothing"),
             "rwx_fast_failover": _setting(RWX_FAST, "false").lower() == "true",
             "replenish_wait": _int(_setting(REPLENISH, 600), 600),
@@ -601,6 +606,8 @@ def class_room(cap, copies, disk_tags=(), node_tags=(), engine="v1"):
 def status():
     cfg = settings()
     out = capacity(cfg)
+    out["recovery_minimum"] = cfg.get("recovery_minimum")
+    out["recovery_active"] = cfg.get("recovery_active", False)
     out["v2"] = cfg["v2"]
     out["node_down"] = cfg["node_down"]
     out["rwx_fast_failover"] = cfg["rwx_fast_failover"]
@@ -651,13 +658,9 @@ def save(cfg, *, allow_v2_enable=False):
         if over != current["over_provisioning"]:
             _patch_setting(OVER, over)
             done.append(f"over-provisioning {over}%")
-    if "minimal_available" in cfg:
-        minimal = _int(cfg["minimal_available"], -1)
-        if not 0 <= minimal <= 100:
-            raise ValueError("minimal available space is between 0% and 100%")
-        if minimal != current["minimal_available"]:
-            _patch_setting(MINIMAL, minimal)
-            done.append(f"minimal available {minimal}%")
+    if "recovery_minimum" in cfg or ("minimal_available" in cfg and cfg["minimal_available"] != current["minimal_available"]):
+        RECOVERY_SPACE.configure(kget, ksend, cfg)
+        done.append("disk space limits")
     if "rebuild_limit" in cfg:
         limit = _int(cfg["rebuild_limit"], -1)
         if not REBUILD_RANGE[0] <= limit <= REBUILD_RANGE[1]:

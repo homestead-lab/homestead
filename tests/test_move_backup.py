@@ -12,12 +12,14 @@ import homestead_longhorn_target as BACKUP_TARGET
 import homestead_longhorn_backups as BACKUPS
 import time
 import homestead_move_source as SOURCE
+from fakes.snapshot_space import with_space
 
 
 class SnapshotNameTests(unittest.TestCase):
     def test_two_volumes_snapshotted_in_the_same_second_get_different_names(self):
         sent = []
-        with mock.patch.object(LH, "ksend", lambda m, p, b=None, **k: sent.append(b) or b), \
+        with mock.patch.object(LH, "kget", with_space(LH.kget)), \
+                mock.patch.object(LH, "ksend", lambda m, p, b=None, **k: sent.append(b) or b), \
                 mock.patch.object(time, "time", lambda: 1790287418):
             first = VOLUMES.create_snapshot("pvc-a")["snapshot"]
             second = VOLUMES.create_snapshot("pvc-b")["snapshot"]
@@ -105,7 +107,7 @@ class ReadySnapshotTests(unittest.TestCase):
             self.sent.append((method, path, body))
             self.objects[path + "/" + body["metadata"]["name"]] = body
             return body
-        self.enterContext(mock.patch.object(LH, "kget", side_effect=get))
+        self.enterContext(mock.patch.object(LH, "kget", side_effect=with_space(get)))
         self.enterContext(mock.patch.object(LH, "ksend", side_effect=send))
         self.enterContext(mock.patch.object(BACKUP_TARGET, "backup_target", return_value={"configured": True}))
 

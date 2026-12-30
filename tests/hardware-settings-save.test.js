@@ -38,6 +38,14 @@ test("a storage save sends just the changed limit and never replays an untouched
   assert.deepEqual(sent,[["/api/longhorn/settings",{minimal_available:20}]]);
 });
 
+test("recovery reserve is opt-in and never changes the ordinary limit",async () => {
+  const {page,edit,sent} = form();
+  edit("lh_min",20,20);
+  edit("lh_recovery",0,5);
+  await page.lhSettingsSave();
+  assert.deepEqual(sent,[["/api/longhorn/settings",{recovery_minimum:5}]]);
+});
+
 test("cleanup alone has a single write and a specific confirmed result",async () => {
   const {page,edit,sent} = form();
   edit("lh_cleanup",true,false);

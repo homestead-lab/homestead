@@ -409,7 +409,7 @@
     "/api/longhorn/v2/upgrade/review": () => ({capacity_token:'demo-v2-upgrade-review'}),
     "/api/longhorn/v2/upgrade/settings": () => ({ok:true,detail:'V2 upgrade settings updated in this demo'}),
     // The numbers from a real two-disk-heavy cluster: node1 is nearly full.
-    "/api/longhorn/capacity": { node_down: "delete-both-statefulset-and-deployment-pod", rwx_fast_failover: true, replenish_wait: 3600, replenish_choices: [600, 3600, 21600, 86400], rebuild_limit: 2, over_provisioning: 100, minimal_available: 25, warn_pct: 80, crit_pct: 95,
+    "/api/longhorn/capacity": { node_down: "delete-both-statefulset-and-deployment-pod", rwx_fast_failover: true, replenish_wait: 3600, replenish_choices: [600, 3600, 21600, 86400], rebuild_limit: 2, over_provisioning: 100, minimal_available: 25, recovery_minimum: 0, warn_pct: 80, crit_pct: 95,
       largest: { 1: 236.3, 2: 36.8, 3: 17.8 },
       nodes: [
         { name: "harvester-node1", size_gb: 116.8, allocated_gb: 99, limit_gb: 116.8, used_gb: 26.3, pct: 84.8, room_gb: 17.8, physical_room_gb: 61.3, level: "warn", blocked: "",
@@ -489,7 +489,7 @@
     "/api/longhorn/v2/cleanup/recheck": () => ({ok:true}),
     "/api/longhorn/settings": (_url, init) => {
       const change = JSON.parse(init.body);
-      for (const key of ["over_provisioning","minimal_available","rebuild_limit","replenish_wait","node_down","rwx_fast_failover"])
+      for (const key of ["over_provisioning","minimal_available","recovery_minimum","rebuild_limit","replenish_wait","node_down","rwx_fast_failover"])
         if (key in change) responses["/api/longhorn/capacity"][key] = change[key];
       return {ok:true, ...responses["/api/longhorn/capacity"]};
     },

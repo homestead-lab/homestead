@@ -24,6 +24,7 @@ from test_move_flow import FakeCluster
 import homestead_kube as K
 import homestead_operations as OPS
 from fakes.kube import Kube
+from fakes.snapshot_space import with_space
 
 ID, OTHER, UID = "0123456789ab", "abcdef012345", "original-source-uid"
 
@@ -188,7 +189,7 @@ class ArtifactCleanupTests(unittest.TestCase):
         mutate.assert_not_called()
 
     def test_ownership_is_stamped_before_longhorn_creates(self):
-        with mock.patch.multiple(LH, kget=self.api.get, ksend=self.api.send), \
+        with mock.patch.multiple(LH, kget=with_space(self.api.get), ksend=self.api.send), \
                 mock.patch.object(BACKUP_TARGET, "backup_target", return_value={"configured": True}), \
                 mock.patch.object(LH, "_bust"):
             BACKUPS.ensure_move_backup("disk-a", "snapshot-a", "backup-a", cleanup_id=ID, source_uid=UID)
@@ -451,7 +452,7 @@ class TransferCleanupFlowTests(unittest.TestCase):
         real_ensure = self.lh.ensure_move_backup
 
         def ensure(volume, snapshot, backup, **kwargs):
-            with mock.patch.multiple(LH, kget=self.cluster.get, ksend=self.cluster.send), \
+            with mock.patch.multiple(LH, kget=with_space(self.cluster.get), ksend=self.cluster.send), \
                     mock.patch.object(BACKUP_TARGET, "backup_target", return_value={"configured": True}), \
                     mock.patch.object(LH, "_bust"):
                 BACKUPS.ensure_move_backup(volume, snapshot, backup, **kwargs)
