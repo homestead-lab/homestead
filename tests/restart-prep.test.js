@@ -33,6 +33,18 @@ test("cleanup only offers this completed move's remaining snapshots and sends no
   assert.equal(requests[0][1],undefined);
 });
 
+test("single volume preparation offers cleanup instead of stacking another restart snapshot",async()=>{
+  const {c,nodes,requests,plan}=demo();
+  plan.volumes[0].saved=["restart-existing"];
+  await c.restartPrep("host");
+  assert.match(nodes["#prep_list"].innerHTML,/Review cleanup/);
+  assert.match(nodes["#prep_list"].innerHTML,/Check existing snapshots/);
+  assert.doesNotMatch(nodes["#prep_list"].innerHTML,/Include recent changes/);
+  c.reviewPrep(0,"snapshot");
+  assert.equal(nodes["#prep_review"],undefined);
+  assert.equal(requests.length,1);
+});
+
 test("snapshot requires consent and double clicks submit one scoped job",async()=>{
   const {c,nodes,requests}=demo();
   await c.restartPrep("host");

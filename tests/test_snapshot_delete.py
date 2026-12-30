@@ -15,6 +15,23 @@ from rebind import keep_bound
 
 
 class SnapshotDeleteTests(unittest.TestCase):
+    def test_display_origin_and_direct_dependents_follow_metadata_only(self):
+        self.snap["metadata"].update(name="restart-guess")
+        self.snap["status"].update(userCreated=True, labels={}, children={"volume-head": True, "other": True})
+        self.assertEqual(sd.origin(self.snap), {"source": "user", "schedule": "", "restart_preparation": False})
+        self.snap["metadata"]["annotations"] = {"homestead.io/restart-preparation": "private-id"}
+        self.assertTrue(sd.origin(self.snap)["restart_preparation"])
+        self.snap["status"]["labels"] = {"RecurringJob": "daily", "other": "private"}
+        self.assertEqual(sd.origin(self.snap), {"source": "scheduled", "schedule": "daily", "restart_preparation": False})
+        self.snap["status"]["labels"]["RecurringJob"] = "<not-a-job>"
+        self.assertEqual(sd.origin(self.snap)["schedule"], "")
+        self.snap["status"].update(userCreated=False)
+        self.assertEqual(sd.origin(self.snap)["source"], "system")
+        self.assertEqual(sd.plan("vol", "expand-200")["dependent_count"], 1)
+        del self.snap["status"]["children"]
+        self.assertIsNone(sd.plan("vol", "expand-200")["dependent_count"])
+        self.assertEqual(self.sent, [])
+
     def test_published_queue_tracks_both_inventories_and_never_submits_a_delete(self):
         self.volume["metadata"].update(name="vol", annotations={sd.QUEUE_ANNOTATION:
             '{"remove":["gone","merging","expand-200"],"keep":"latest","paused":true}'})

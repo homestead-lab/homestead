@@ -249,8 +249,9 @@ function volumeSnapshotsTab(name) {
   const x = volumeByName(name);
   if (!x) return "";
   const vol = jsq(x.name), label = volumeTitle(x);
+  const space = STATE.view === "space";
   return detailsSlot(detailsData("protect", volumeProtectRead(x)), ({ snaps, backups }) =>
-    UI.section(`Snapshots (${snaps.length})`, snapshotTimeline(snaps, x.name, label))
+    snapshotTimeline(snaps, x.name, label, space)
     + UI.section(Array.isArray(backups) ? `Backups (${backups.length})` : "Backups", Array.isArray(backups) ? volumeBackupList(backups, x.name, label)
       : UI.callout("warn", "This volume's backups could not be read", esc(backups.unread)))
     + `<div class="details-foot">${actionBar([

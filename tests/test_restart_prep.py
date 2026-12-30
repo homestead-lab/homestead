@@ -212,6 +212,18 @@ class Preparation(unittest.TestCase):
         self.assertEqual(self.row()["saved"], [name])
         self.assertEqual([w[0] for w in self.writes], ["POST", "PATCH"])
 
+    def test_preparation_does_not_stack_saved_snapshots_on_single_or_queued_requests(self):
+        job = self.job("snapshot")
+        self.snap["metadata"]["annotations"] = {prep.OWNER: "disk-uid"}
+        row = self.row()
+        self.assertEqual(row["actions"], ["check"])
+        self.assertEqual(row["saved"], ["base"])
+        self.assertIn("review cleanup", row["warning"])
+        with self.assertRaisesRegex(ValueError, "previous restart snapshot"):
+            prep.start(lh, self.config("snapshot"))
+        self.assertEqual(self.step(job), "failed")
+        self.assertFalse(self.writes)
+
     def test_explicit_consent(self):
         for ack in [None, "true", False, 1]:
             with self.assertRaises(ValueError):

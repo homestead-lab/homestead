@@ -242,6 +242,7 @@ function filterStorageRows() {
 }
 
 async function viewStorage() {
+  if (STATE.view === "space") return viewStorageOverview();
   if (platformLacks("longhorn", "Volumes")) return;
   const token = window.NAV_TOKEN;
   // Same visit: last answers stay until replaced. Another visit: nothing kept.
