@@ -479,6 +479,11 @@ def _alerts_loop():
                         _settle_node_down()
                     except Exception as error:
                         print(f"longhorn node-down policy: {str(error)[:160]}", flush=True)
+                    try:
+                        LHCAP.RECOVERY_SPACE.tick(LHCAP.kget, LHCAP.ksend, LHCAP.pressure_recovery)
+                    except Exception as error:
+                        if getattr(error, "code", None) != 404:
+                            print(f"longhorn recovery limits: {str(error)[:160]}", flush=True)
                     push_alerts(ALERTS.observe(_alert_sources()))
                 beat("alerts", LOOK_SECONDS, leader_only=True)
             except Exception as error:

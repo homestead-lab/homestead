@@ -767,9 +767,9 @@ def get_storage(vols=None):
     except Exception:
         lhnodes = []
     try:
-        minimum = int(kget(f"{LHCAP.LH}/settings/{LHCAP.MINIMAL}")["value"]) if lhnodes else None
+        minimum, _, window = LHCAP.RECOVERY_SPACE.policy(kget(LHCAP.RECOVERY_SPACE.SETTING)) if lhnodes else (None, None, None)
     except Exception:
-        minimum = None
+        minimum, window = None, None
     cap = avail = 0
     disks = []
     for n in lhnodes:
@@ -816,6 +816,7 @@ def get_storage(vols=None):
                     and (v["state"] == "attached" or v["robustness"] == "faulted")][:8],
         "disks": disks,
         "minimum_free_pct": minimum if minimum is not None and 0 <= minimum <= 100 else None,
+        "recovery_active": bool(window),
     }
 
 

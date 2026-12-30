@@ -180,6 +180,7 @@ function paintStorageOverview(data) {
   const expanded = new Set(Array.from(document.querySelectorAll("#storageDisk details[open]"), el=>el.dataset.spaceKey));
   const options = disks.map((d,i)=>`<option value="${i}" ${d===selected?"selected":""}>${esc(d.node)} · ${esc(d.path || "Storage")}${d.risk?" · Low space":""}</option>`).join("");
   paint(`${UI.pageHeader("Storage overview",heading,UI.button("Volumes","go('storage')",{kind:"sm"}))}
+    ${data.recoveryActive ? UI.callout("warn","Storage recovery in progress","New copies and Homestead snapshots may wait while Longhorn retries a failed copy.") : ""}
     ${missing ? UI.callout("warn","Some copies could not be located","Disk totals include their space. The breakdown is incomplete.") : ""}
     ${duplicates ? UI.callout("warn","Duplicate disk readings","Repeated disks were counted once. Check disk assignments before using these estimates.") : ""}
     ${disks.length ? `<div class="space-layout"><select aria-label="Storage location" class="space-mobile" onchange="selectStorageDisk(Number(this.value))"><option value="-1">Whole cluster</option>${options}</select><section class="card space-list">
@@ -195,7 +196,7 @@ async function viewStorageOverview() {
   const token = window.NAV_TOKEN;
   const [storage,volumes] = await Promise.all([api("/api/storage"),api("/api/volumes")]);
   if (token !== window.NAV_TOKEN) return;
-  const data = {...storageDiskRows(storage,volumes),minimum:storage.minimum_free_pct};
+  const data = {...storageDiskRows(storage,volumes),minimum:storage.minimum_free_pct,recoveryActive:storage.recovery_active};
   STATE.data.diskUsage = data;
   paintStorageOverview(data);
 }

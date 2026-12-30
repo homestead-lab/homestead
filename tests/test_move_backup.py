@@ -17,7 +17,8 @@ import homestead_move_source as SOURCE
 class SnapshotNameTests(unittest.TestCase):
     def test_two_volumes_snapshotted_in_the_same_second_get_different_names(self):
         sent = []
-        with mock.patch.object(LH, "ksend", lambda m, p, b=None, **k: sent.append(b) or b), \
+        with mock.patch.object(VOLUMES.RECOVERY_SPACE, "guard_snapshot"), \
+                mock.patch.object(LH, "ksend", lambda m, p, b=None, **k: sent.append(b) or b), \
                 mock.patch.object(time, "time", lambda: 1790287418):
             first = VOLUMES.create_snapshot("pvc-a")["snapshot"]
             second = VOLUMES.create_snapshot("pvc-b")["snapshot"]
@@ -97,6 +98,13 @@ class ReadySnapshotTests(unittest.TestCase):
     def setUp(self):
         self.objects, self.sent = {}, []
         self.base = f"{LH.API}/namespaces/{LH.LHNS}"
+        self.objects.update({
+            self.base + "/settings/storage-minimal-available-percentage": {"value": "20"},
+            self.base + "/nodes": {"items": [{"metadata": {"name": "host"}, "status": {"diskStatus": {
+                "disk": {"diskUUID": "id", "storageMaximum": 100, "storageAvailable": 50}}}}]},
+            self.base + "/replicas?labelSelector=longhornvolume%3Dvolume-a": {"items": [
+                {"spec": {"volumeName": "volume-a", "nodeID": "host", "diskID": "id"}}]},
+        })
         def get(path):
             if path not in self.objects:
                 raise urllib.error.HTTPError(path, 404, "missing", {}, None)
