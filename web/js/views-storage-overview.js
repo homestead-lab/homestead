@@ -77,7 +77,12 @@ function storageDiskRows(storage, volumes, inventory) {
         Number.isFinite(layers.snapshots) && layers.snapshots >= 0;
       const amount = split ? (layers.head + layers.snapshots) / gib :
         good && v.actual_gb > 0 ? v.actual_gb : null;
+      // Files can live in any layer. Compare current filesystem use with
+      // each measured copy, never with an old or partial reading.
+      const files = v.filesystem?.used_gb;
+      const comparable = Number.isFinite(amount) && Number.isFinite(files) && files>=0 && files<=amount;
       matches[0].rows.push({id:v.name, key:volumeKey(v), name:v.pvc_name || v.name, ns:v.namespace, amount,
+        fileEstimate:comparable ? files : null, extra:comparable ? amount-files : null,
         node:c.node, path:c.path || matches[0].path, scheduled:split ? layers.scheduled / gib : null,
         restart:split ? layers.restart / gib : null,
         blocked:v.recovery_block?.disks?.some(x=>x.host===c.node && matches[0].locations.some(y=>x.path?.replace(/\/$/,"")===y.path)),
@@ -91,8 +96,9 @@ function storageDiskRows(storage, volumes, inventory) {
     d.rows.sort((a,b) => (b.amount ?? -1) - (a.amount ?? -1) || a.name.localeCompare(b.name));
     d.total = d.rows.reduce((n,r) => n + (r.amount || 0), 0);
     d.snapshots = d.rows.reduce((n,r) => n + (r.snapshots || 0), 0);
-    d.normal = d.rows.reduce((n,r) => n + (r.snapshots === null ? 0 : r.amount - r.snapshots), 0);
-    d.unsplit = Math.max(0, d.total - d.normal - d.snapshots);
+    d.fileEstimate = d.rows.reduce((n,r) => n + (r.fileEstimate || 0), 0);
+    d.extra = d.rows.reduce((n,r) => n + (r.extra || 0), 0);
+    d.unsplit = d.rows.reduce((n,r) => n + (r.extra===null ? r.amount || 0 : 0), 0);
     d.other = d.known && d.total <= d.used ? d.used - d.total : null;
   }
   disks.sort((a,b) => Number(b.risk)-Number(a.risk) ||
@@ -106,7 +112,7 @@ function storageDiskRows(storage, volumes, inventory) {
     }
   }
   const rows = Array.from(groups.values(), row => {
-    for (const key of ["amount","snapshots","scheduled","system","pending","restart"]) {
+    for (const key of ["amount","snapshots","scheduled","system","pending","restart","fileEstimate","extra"]) {
       const items = row.copies.map(r=>r[key]).filter(Number.isFinite);
       row[key] = items.length ? items.reduce((n,x)=>n+x,0) : null;
     }
@@ -117,9 +123,12 @@ function storageDiskRows(storage, volumes, inventory) {
   }).sort((a,b)=>(b.amount ?? -1)-(a.amount ?? -1) || a.name.localeCompare(b.name));
   const cluster = {key:"cluster",cluster:true,rows,known:disks.every(d=>d.known),floor:null,
     risks:disks.filter(d=>d.risk)};
-  for (const key of ["capacity","free","used","normal","snapshots","unsplit","other"]) {
+  for (const key of ["capacity","free","used","fileEstimate","extra","snapshots","unsplit","other","total"]) {
     cluster[key] = disks.every(d=>Number.isFinite(d[key])) ? disks.reduce((n,d)=>n+d[key],0) : null;
   }
+  // Report cluster-wide space using cluster totals. A small discrepancy on
+  // one disk shouldn't invalidate the breakdown on every other disk.
+  if (cluster.known && cluster.total<=cluster.used) cluster.other=cluster.used-cluster.total;
   return {disks, cluster, missing, duplicates};
 }
 
@@ -132,7 +141,7 @@ function storageSize(n) {
 function storageMeter(d, compact = false) {
   if (!d.known) return "";
   const values = d.other === null || compact ? [["used",d.used]] :
-    [["current",d.normal],["snap",d.snapshots],["combined",d.unsplit],["other",d.other]];
+    [["current",d.fileEstimate],["snap",d.extra],["combined",d.unsplit],["other",d.other]];
   return `<div class="space-meter${compact ? " mini" : ""}" aria-hidden="true">${values.map(([key,n]) =>
     n ? `<span class="space-${key}" style="width:${n / d.capacity * 100}%"></span>` : "").join("")}
     ${d.floor === null ? "" : `<i style="right:${100*d.floor/d.capacity}%"></i>`}</div>`;
@@ -192,30 +201,31 @@ function storageSpacePanel(d) {
     d.short ? UI.callout("warn", `Free at least ${size(shortBy)} on this disk`,
     reason || "A failed copy may be unable to restart until this disk is above the minimum.") :
     d.pressure ? UI.callout("warn","Longhorn has stopped placing copies here", "Review disk limits and allocated capacity in Hardware and storage.") : "";
-  const groups = d.other === null ? [["other","Used",d.used]] : [
-    ["current","Current writes",d.normal],["snap","Snapshot layers",d.snapshots],
+  const groups = d.other === null ? [["used","Used",d.used]] : [
+    ["current",d.cluster ? "Files across copies" : "Files",d.fileEstimate],["snap","Other volume data",d.extra],
     ["combined","Total only",d.unsplit],["other","Other or unmeasured",d.other]];
   const legend = [...groups,["free","Free",d.free]].filter(([key,,n])=> n>0 || key==="free").map(([key,label,n]) =>
     `<div><span><i class="space-${key}"></i>${label}</span><b>${size(n)}</b></div>`).join("");
   const max = Math.max(1,...d.rows.map(r=>r.amount || 0));
   const lines = d.rows.map(r=>{
-    const hints = [r.ns && esc(r.ns),r.copies ? r.copies.length+" "+(r.copies.length===1?"copy":"copies") : "", r.state, Number.isFinite(r.files) ? `${r.previous ? "Last seen" : "Files"} ${size(r.files)}` : "",
-      r.snapshots > 0 ? `${size(r.snapshots)} in snapshot layers` : "",
-      r.snapshots === null && r.amount>0 ? '<span class="space-unknown"><i class="space-combined"></i>Snapshot breakdown unavailable</span>' : ""].filter(Boolean);
+    const hints = [r.ns && esc(r.ns),r.copies ? r.copies.length+" "+(r.copies.length===1?"copy":"copies") : "", r.state,
+      Number.isFinite(r.files) ? `${r.previous ? "Last seen" : "Files"} ${size(r.files)}${r.copies?.length>1 ? " per copy" : ""}` : "",
+      r.extra>0 ? `${size(r.extra)} other volume data` : "",
+      r.snapshots === null && r.amount>0 ? 'Snapshot breakdown unavailable' : ""].filter(Boolean);
     const snapshots = r.snapshots || 0;
-    const role = r.snapshots === null ? "combined" : "current";
+    const role = r.fileEstimate === null ? "combined" : "current";
     return `<div class="space-line">
       <button type="button" class="space-open" aria-label="Open ${esc(r.name)} details" onclick="openDetails('volume',${jsq(r.key)},'overview')">
         <span class="space-pair"><span class="space-link">${esc(r.name)} ›</span>
           <strong>${r.partial?"At least ":""}${size(r.amount)}</strong></span>
-        ${r.amount > 0 ? `<span class="space-meter mini" aria-hidden="true"><span class="space-${role}" style="width:${100*(r.amount-snapshots)/max}%"></span><span class="space-snap" style="width:${100*snapshots/max}%"></span></span>` : ""}
+        ${r.amount > 0 ? `<span class="space-meter mini" aria-hidden="true"><span class="space-${role}" style="width:${100*(r.fileEstimate ?? r.amount)/max}%"></span><span class="space-snap" style="width:${100*(r.extra || 0)/max}%"></span></span>` : ""}
       </button>
       <div class="space-meta"><div class="space-sub">${hints.join(" · ")}</div>
         <button type="button" class="space-link" aria-label="Snapshots for ${esc(r.name)}" onclick="openDetails('volume',${jsq(r.key)},'snapshots')">Snapshots</button>
       ${r.copies || snapshots>0 ? `<details data-space-key="${esc(JSON.stringify([d.key,r.key,r.node,r.path]))}"><summary>${r.copies ? "Where space is used" : "Layer details"}</summary>
         <div class="space-breakdown">
         ${(r.copies || []).map(c=>`<div class="space-pair"><span>${esc(c.node)} · ${esc(c.path || "Storage")}</span><b>${size(c.amount)}</b></div>`).join("")}
-        ${snapshots>0 ? `<p>${size(r.amount-snapshots)} written since the newest snapshot.
+        ${snapshots>0 ? `<p>Snapshot layers include current files. ${size(r.amount-snapshots)} written since the newest snapshot.
           ${r.scheduled>0 ? `Scheduled snapshots hold ${size(r.scheduled)}.` : ""}
           ${r.restart>0 ? `Restart preparation snapshots hold ${size(r.restart)}.` : ""}
           ${r.system>0 ? `Longhorn’s internal snapshots hold ${size(r.system)}.` : ""}
@@ -228,8 +238,8 @@ function storageSpacePanel(d) {
     ${d.known ? `<div class="space-sub">${size(d.used)} used of ${size(d.capacity)}${d.cluster ? " across all storage disks" : " · "+(d.floor === null ? "Minimum unknown" : size(d.floor)+" minimum free")}</div>
       ${storageMeter(d)}<div class="space-legend">${legend}</div>` : "<p>Disk usage unavailable.</p>"}
     ${explain}
-    ${d.known && d.other===null ? UI.callout("info","Usage readings differ","Volume estimates exceed disk usage. Check again after storage operations finish.") : ""}
-    ${d.snapshots>0 || d.unsplit>0 ? `<p class="space-sub space-note">${d.snapshots>0 ? "Snapshot layers include live files. Only older data that is no longer needed can be freed. " : ""}${d.unsplit>0 ? "Stripes show total usage when the snapshot breakdown is unavailable." : ""}</p>` : ""}
+    ${d.known && d.other===null ? UI.callout("info","Usage readings differ",`Copy estimates exceed measured usage by ${size(d.total-d.used)}. The free space shown comes from the disks.`) : ""}
+    ${d.extra>0 || d.unsplit>0 ? `<p class="space-sub space-note">${d.extra>0 ? "Other volume data includes snapshot history, filesystem overhead and space awaiting trim. Only some can be freed. " : ""}${d.unsplit>0 ? "Stripes show the total when file usage can’t be compared." : ""}</p>` : ""}
     <div class="space-pair space-section"><h3>${d.cluster?"Volumes":"Volume copies"}</h3><span>${d.cluster?"Estimated across copies":"Estimated per copy"}</span></div>
     ${lines || '<p class="space-sub">No volume copies identified on this disk.</p>'}
     ${d.other>0 ? `<div class="space-line"><div class="space-pair"><b>Other or unmeasured</b><strong>${size(d.other)}</strong></div><div class="space-sub">Includes host files, temporary recovery data and copies without a reported size. Check before removing anything.</div></div>` : ""}

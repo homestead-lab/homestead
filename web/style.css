@@ -1159,7 +1159,7 @@ html[data-theme="light"] #net_editor .net-access-choice:has(input:checked),html[
 .snapshot-point{display:flex;align-items:stretch;gap:12px;--joint:24px}
 .snapshot-point.head{--joint:32px}
 .snapshot-live-card{flex:1;min-width:0}
-.snapshot-number{color:var(--mut);font:12px var(--mono)}
+.snapshot-number{color:var(--mut);font:12px "JetBrains Mono",ui-monospace,monospace}
 .snapshot-point.current .snapshot-number{color:var(--tone-link)}
 .snap-legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:8px}
 .snap-legend span{display:inline-flex;align-items:center;gap:6px}
@@ -4765,7 +4765,7 @@ html[data-motion="off"] .details-panel{transition:none}
 .space-host h3{display:flex;align-items:center;gap:10px;margin-top:4px}
 .space-host h3:after{content:"";height:1px;background:var(--line);flex:1}
 .space-drive{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:13px}
-.space-drive>span{color:var(--mut);font:12px var(--mono);overflow-wrap:anywhere}
+.space-drive>span{color:var(--mut);font:12px "JetBrains Mono",ui-monospace,monospace;overflow-wrap:anywhere}
 .space-icon{width:19px;height:19px;color:var(--tone-link);flex:none;align-self:center}
 .space-partitions{display:grid;gap:6px;min-width:0}
 .space-partitions .space-choice{margin-left:9px;width:calc(100% - 9px);border-left:2px solid var(--line2)}

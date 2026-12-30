@@ -21,13 +21,41 @@ test("counts physical copies once, keeps per-disk limits, and never adds file us
   assert.equal(c.rows.length,1);
   assert.equal(c.rows[0].amount,30);
   assert.equal(c.snapshots,20);
-  assert.equal(c.normal,10);
+  assert.equal(c.fileEstimate,20);
+  assert.equal(c.extra,10);
   const html=scope.storageSpacePanel(c);
   assert.match(html,/Scheduled snapshots hold 8 GiB/);
-  assert.match(html,/Current writes/);
+  assert.match(html,/Files across copies/);
   assert.match(html,/Other or unmeasured/);
   assert.match(html,/Review a/);
   assert.match(scope.storageSpacePanel(st.disks[0]),/Free at least 0.1 GiB/);
+});
+
+test("data in the oldest layer still counts as files, even when every byte is in a snapshot",()=>{
+  const media={...first,filesystem:{used_gb:564.4},space_bytes:{head:0,snapshots:581.65*gib}};
+  const big=node=>({...disk(node,100),capacity_bytes:1000*gib});
+  const c=scope.storageDiskRows({disks:[big("a"),big("b")]},[media]).cluster;
+  assert.equal(c.fileEstimate,1128.8);
+  assert.equal(c.extra,34.5);
+  assert.match(scope.storageSpacePanel(c),/Files 564.4 GiB per copy · 34.5 GiB other volume data/);
+  assert.equal(c.fileEstimate+c.extra+c.other,c.used);
+});
+
+test("a local copy estimate overrun does not erase the cluster breakdown",()=>{
+  const st=scope.storageDiskRows({disks:[disk("a",86),disk("b",60)]},[first]);
+  assert.equal(st.cluster.other,24);
+  assert.doesNotMatch(scope.storageSpacePanel(st.cluster),/Usage readings differ/);
+  assert.match(scope.storageSpacePanel(st.disks.find(d=>d.node==="a")),/exceed measured usage by 1 GiB/);
+});
+
+test("old and inconsistent file readings cannot become overhead estimates",()=>{
+  for(const filesystem of [null,{used_gb:18}]) {
+    const v={...first,filesystem,last_filesystem:{used_gb:1}};
+    const c=scope.storageDiskRows({disks:[disk("a",50),disk("b",50)]},[v]).cluster;
+    assert.equal(c.unsplit,30);
+    assert.equal(c.extra,0);
+    assert.equal(c.fileEstimate,0);
+  }
 });
 
 test("cannot assign physical data to a failed copy or a different disk",()=>{
@@ -45,7 +73,7 @@ test("cannot assign physical data to a failed copy or a different disk",()=>{
 });
 
 test("unavailable measurements and conflicting readings stay visible",()=>{
-  const v={...first,copies:[copy("a")],space_bytes:null};
+  const v={...first,copies:[copy("a")],space_bytes:null,filesystem:null};
   const st=scope.storageDiskRows({disks:[disk("a",99),{...disk("b",0),free_bytes:null}]},[v]);
   assert.equal(st.cluster.known,false);
   assert.equal(st.cluster.other,null);
@@ -90,7 +118,7 @@ test("two folders on one filesystem keep both copy identities and just one capac
 });
 
 test("unknown drive type stays unknown and striped volumes have explicit labels and sidebar actions",()=>{
-  const v={...first,site:{id:"east"},copies:[copy("a")],space_bytes:null};
+  const v={...first,site:{id:"east"},copies:[copy("a")],space_bytes:null,filesystem:null};
   const st=scope.storageDiskRows({disks:[disk("a",20)]},[v],null);
   assert.doesNotMatch(scope.storageDriveList(st.disks,st.cluster),/HDD|NVMe|SSD/);
   for(const item of [st.cluster,st.disks[0]]){
