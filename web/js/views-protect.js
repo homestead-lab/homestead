@@ -613,7 +613,7 @@ window.lhAssignSave = async vol => {
 };
 
 /* ---------------- snapshots & backups ---------------- */
-function snapshotTimeline(snaps, vol, label) {
+function snapshotTimeline(snaps, vol, label, manageSpace = false) {
   const sorted = [...snaps].sort((a, b) => (Date.parse(a.created) || 0) - (Date.parse(b.created) || 0));
   return `<div class="snapshot-timeline" aria-label="Snapshot creation timeline">${sorted.map(s => {
     const source = s.source || (s.user_created ? "user" : "unknown");
@@ -621,6 +621,9 @@ function snapshotTimeline(snaps, vol, label) {
     const date = new Date(s.created), valid = Number.isFinite(date.getTime());
     const age = valid ? Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000)) : 0;
     const ago = age >= 1440 ? `${Math.floor(age / 1440)}d ago` : age >= 60 ? `${Math.floor(age / 60)}h ago` : `${age}m ago`;
+    const cleanup = s.deleting ? {label:'Track cleanup', icon:'clock', run:`lhSnaps(${jsq(vol)},${jsq(label)})`}
+      : {label:manageSpace ? "Review cleanup…" : source === 'system' ? 'Clean up' : 'Delete',
+        icon:'trash', need:'admin', danger:true, disabled:source === 'unknown', run:`lhSnapDel(${jsq(s.name)},${jsq(vol)},${jsq(label)})`};
     return `<article class="snapshot-point ${source === "system" ? "system" : ""}">
       <div class="snapshot-marker">${icon("snapshot")}</div><div class="snapshot-content">
       <div class="between"><b class="mono small">${esc(s.name)}</b>${UI.chip(title, source === "system" ? "info" : "neutral")}</div>
@@ -630,10 +633,10 @@ function snapshotTimeline(snaps, vol, label) {
       ${source === "system" ? '<p class="dim xs">Longhorn-created checkpoint (for example expansion or rebuild), not a user recovery point.</p>' : ""}
       ${s.error ? `<p class="warntext small">${esc(s.error)}</p>` : ""}
       <div class="snapshot-actions">${actionBar([
+        manageSpace && cleanup,
         s.ready && !s.deleting && !s.removed && {label:'Browse files', need:'admin', run:`snapshotFiles(${jsq(vol)},${jsq(s.name)})`},
         source !== 'system' && source !== 'unknown' && s.ready && !s.deleting && !s.removed && {label:'Roll back', icon:'rollback', need:'admin', run:`lhRevert(${jsq(vol)},${jsq(s.name)},${jsq(label)})`},
-        s.deleting ? {label:'Track cleanup', icon:'clock', run:`lhSnaps(${jsq(vol)},${jsq(label)})`}
-          : {label:source === 'system' ? 'Clean up' : 'Delete', icon:'trash', need:'admin', danger:true, disabled:source === 'unknown', run:`lhSnapDel(${jsq(s.name)},${jsq(vol)},${jsq(label)})`}
+        !manageSpace && cleanup
       ], {shown:1, label:'More snapshot actions'})}</div>
       </div></article>`;
   }).join("") || '<div class="empty small">No snapshots yet.</div>'}
@@ -947,6 +950,7 @@ window.lhSnapDeleteGo = async () => {
       body: JSON.stringify({name: p.name, volume: p.volume, uid: p.uid, volume_uid: p.volume_uid, confirmation})});
     closeModal(); if (window.noteOperation) noteOperation(r.operation);
     toast("Snapshot cleanup started", "ok");
+    if (typeof detailsForget === "function") detailsForget("protect");
   } catch (e) { toast(e.message, "bad"); lhSnapDeleteGate(); }
 };
 

@@ -47,6 +47,12 @@ test("timeline distinguishes system and user points and protects live head", () 
   assert.match(html, /Live data · now · never deleted/);
   assert.doesNotMatch(html, /lhSnapDel\('volume-head'/);
 });
+test("space management offers cleanup review before other actions and leaves deletion to the confirmation",()=>{
+  const html=context.snapshotTimeline([{name:"daily",source:"scheduled",ready:true}], "vol", "Media", true);
+  assert.match(html,/lhSnapDel\(/);
+  assert.ok(html.indexOf("lhSnapDel(") < html.indexOf("lhRevert("));
+  assert.doesNotMatch(html,/lhSnapDeleteGo|\/api\/lh\/snapshot\/delete/);
+});
 test("unknown timestamps and sources do not pretend to be scheduled", () => {
   const html = context.snapshotTimeline([{name: "<unsafe>", ready: false, created: "bad"}], "vol", "Media");
   assert.match(html, /Snapshot time unavailable/);
