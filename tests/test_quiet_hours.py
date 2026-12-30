@@ -762,6 +762,7 @@ class LoopTests(unittest.TestCase):
                 mock.patch.object(OV, "self_data_activity", contextlib.nullcontext, create=True), \
                 mock.patch.object(OV, "beat", lambda *a, **k: None, create=True), \
                 mock.patch.object(OV, "_settle_node_down", lambda: None), \
+                mock.patch.object(OV.LHCAP.RECOVERY_SPACE, "tick", lambda *_: None), \
                 mock.patch.object(OV, "_alert_sources", lambda: {}), \
                 mock.patch.object(OV.ALERTS, "observe", lambda results: []), \
                 mock.patch.object(OV, "push_alerts", lambda fresh: None), \
@@ -1008,6 +1009,7 @@ class OneRuleTests(DataDir):
                     mock.patch.object(OV, "self_data_activity", contextlib.nullcontext, create=True), \
                     mock.patch.object(OV, "beat", lambda *a, **k: beats.append(a), create=True), \
                     mock.patch.object(OV, "_settle_node_down", lambda: None), \
+                    mock.patch.object(OV.LHCAP.RECOVERY_SPACE, "tick", lambda *_: None), \
                     mock.patch.object(OV, "_alert_sources", lambda: {}), \
                     mock.patch.object(OV.ALERTS, "observe", lambda results: [warning]), \
                     mock.patch.object(OV.time, "sleep", stop):
