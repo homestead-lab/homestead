@@ -38,6 +38,7 @@
     vmimport:  Object.freeze({ path: "/vms/import",      label: "Import",          section: "Apps", parent: "vms" }),
     store:     Object.freeze({ path: "/app-store",       label: "App Store",       section: "Apps" }),
     helm:      Object.freeze({ path: "/helm",            label: "Helm",            section: "Apps", parent: "store" }),
+    space:     Object.freeze({ path: "/storage",         label: "Storage overview", section: "Storage" }),
     storage:   Object.freeze({ path: "/volumes",         label: "Volumes",         section: "Storage" }),
     shares:    Object.freeze({ path: "/shares",          label: "Network Shares",  section: "Storage" }),
     protect:   Object.freeze({ path: "/data-protection", label: "Data Protection", section: "Storage" }),

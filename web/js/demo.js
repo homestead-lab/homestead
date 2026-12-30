@@ -265,6 +265,7 @@
   // For scripts/check_icon_retries.mjs: a browser check changes an app under an open "…" menu.
   window.__demoWorkloads = workloads;
   const storage = { cap_gb: 1392, avail_gb: 906, used_gb: 486, used_pct: 34.9,
+    minimum_free_pct: 20,
     provisioned_gb: 670, actual_gb: 224, volumes: 8, healthy: 6, degraded: 1,
     faulted: 0, detached: 1, unknown: 1, attached: 7,
     disks: [{ node: "harvester-node1", cap_gb: 464, avail_gb: 312, sched_gb: 190 },
@@ -281,6 +282,7 @@
       attached: ["frigate", "homestead-smb"],
       pod_status: "Running", state: "attached", robustness: "healthy", node: "harvester-node2",
       size_gb: 20, actual_gb: 27.8, used_pct: 19, replicas: 2,
+      space_bytes: {head: 4080218112, snapshots: 25769803776, scheduled: 21474836480, system: 4294967296, merging: 0},
       copies: [{ node: "harvester-node2", disk: "OS disk", os: true, healthy: true, state: "running" },
         { node: "harvester-node3", disk: "nvme1n1", healthy: true, state: "running" }],
       filesystem: { used_gb: 3.8, capacity_gb: 19.6, used_pct: 19.4, source: "kubelet" },

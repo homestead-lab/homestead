@@ -16,6 +16,7 @@ const VIEWS = {
   store:     ["workloads", viewStore,     false],
   helm:      ["workloads", viewHelm,      true],
   shares:    ["storage",   viewShares,    false],
+  space:     ["storage",   () => viewStorageOverview(), true],
   storage:   ["storage",   viewStorage,   true],
   images:    ["storage",   viewImages,    false],
   protect:   ["storage",   viewProtect,   true],
