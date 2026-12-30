@@ -146,7 +146,8 @@ test("Protection plans and Protect open with a lead, not a muted paragraph", () 
 
 test("Snapshots says once how to read it, and its actions sit in a Close footer", () => {
   const snaps = body("lhSnaps");
-  assert.match(snaps, /UI\.lead\("Oldest first\. Select a recovery point to see available actions\."\)/);
+  assert.match(snaps, /snapshotTimeline\(snaps, vol, label\)/);
+  assert.equal((src.match(/Oldest first/g) || []).length, 1);
   assert.doesNotMatch(snaps, /Checkpoint ancestry can branch/);
   assert.doesNotMatch(src, /No active Longhorn purge reported/);
   assert.match(snaps, /UI\.actions\([\s\S]*Take snapshot now[\s\S]*UI\.cancel\("Close"\)/);

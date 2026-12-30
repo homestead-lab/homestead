@@ -113,7 +113,9 @@ function renderDetails() {
   const body = panel.querySelector(".details-body"), scroll = body ? body.scrollTop : 0;
   const cluster = DETAIL_KINDS[DETAILS.kind].head(DETAILS.key)?.cluster || "";
   if (cluster) panel.dataset.cluster = cluster; else delete panel.dataset.cluster;
+  const openSnapshots = typeof snapshotOpenKeys === "function" && snapshotOpenKeys(panel);
   panel.innerHTML = html;
+  if (openSnapshots) snapshotRestoreKeys(panel,openSnapshots);
   if (typeof enhanceActions === "function") enhanceActions(panel);
   const next = panel.querySelector(".details-body");
   if (next) next.scrollTop = scroll;

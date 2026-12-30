@@ -39,6 +39,19 @@ def source(snapshot):
     return "scheduled" if any(key == "RecurringJob" or "recurring-job" in key for key in labels) else "user"
 
 
+def origin(snapshot):
+    """Display hints only. Do not infer ownership from a generated name or expose arbitrary labels."""
+    kind = source(snapshot)
+    status = snapshot.get("status") or {}
+    labels = status.get("labels") or (snapshot.get("spec") or {}).get("labels") or {}
+    annotations = (snapshot.get("metadata") or {}).get("annotations") or {}
+    job = labels.get("RecurringJob") if kind == "scheduled" else None
+    if not isinstance(job, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", job):
+        job = ""
+    return {"source": kind, "schedule": job,
+            "restart_preparation": bool(kind == "user" and annotations.get("homestead.io/restart-preparation"))}
+
+
 def progress(volume):
     """Read-only, volume-wide Longhorn purge status, including externally initiated cleanup."""
     volume = identity(volume)
@@ -136,7 +149,9 @@ def plan(volume, name):
     if purge and str(purge.get("value")).lower() == "true":
         blockers.append("Longhorn snapshot purge is off. Turn it on in Longhorn before asking for cleanup.")
     return {"volume": volume, "name": name, "uid": snap["metadata"].get("uid", ""),
-            "volume_uid": vol["metadata"].get("uid", ""), "source": source(snap),
+            "volume_uid": vol["metadata"].get("uid", ""), **origin(snap),
+            "dependent_count": len(set(status["children"]) - {"volume-head"})
+            if isinstance(status.get("children"), dict) else None,
             "created": status.get("creationTime", ""),
             "head_parent": "volume-head" in (status.get("children") or {}),
             "deleting": bool(snap["metadata"].get("deletionTimestamp")),

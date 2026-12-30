@@ -613,36 +613,197 @@ window.lhAssignSave = async vol => {
 };
 
 /* ---------------- snapshots & backups ---------------- */
-function snapshotTimeline(snaps, vol, label, manageSpace = false) {
-  const sorted = [...snaps].sort((a, b) => (Date.parse(a.created) || 0) - (Date.parse(b.created) || 0));
-  return `<div class="snapshot-timeline" aria-label="Snapshot creation timeline">${sorted.map(s => {
-    const source = s.source || (s.user_created ? "user" : "unknown");
-    const title = {system: "System", user: "User", scheduled: "Scheduled", unknown: "Unknown source"}[source] || "Unknown source";
-    const date = new Date(s.created), valid = Number.isFinite(date.getTime());
-    const age = valid ? Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000)) : 0;
-    const ago = age >= 1440 ? `${Math.floor(age / 1440)}d ago` : age >= 60 ? `${Math.floor(age / 60)}h ago` : `${age}m ago`;
-    const cleanup = s.deleting ? {label:'Track cleanup', icon:'clock', run:`lhSnaps(${jsq(vol)},${jsq(label)})`}
-      : {label:manageSpace ? "Review cleanup…" : source === 'system' ? 'Clean up' : 'Delete',
-        icon:'trash', need:'admin', danger:true, disabled:source === 'unknown', run:`lhSnapDel(${jsq(s.name)},${jsq(vol)},${jsq(label)})`};
-    return `<article class="snapshot-point ${source === "system" ? "system" : ""}">
-      <div class="snapshot-marker">${icon("snapshot")}</div><div class="snapshot-content">
-      <div class="between"><b class="mono small">${esc(s.name)}</b>${UI.chip(title, source === "system" ? "info" : "neutral")}</div>
-      <div class="snapshot-date">${valid ? `<time datetime="${esc(s.created)}" data-tip="${esc(s.created)}">${esc(fmtAt(date))}</time><span class="dim xs">${ago}</span>` : '<span class="dim small">Snapshot time unavailable</span>'}</div>
-      <div class="row small"><span class="dim">${esc(bytesText((s.size_mb || 0) * 1024 ** 2))}</span>${s.deleting || s.removed ? UI.chip("cleanup pending", "warn") : !s.ready ? UI.chip("not ready", "warn") : ""}
-      ${(s.children || []).includes("volume-head") ? UI.chip("newest snapshot", "neutral", { tip: "The live data is built on this snapshot. After it is removed, Longhorn may need a new snapshot before it can free the space." }) : ""}</div>
-      ${source === "system" ? '<p class="dim xs">Longhorn-created checkpoint (for example expansion or rebuild), not a user recovery point.</p>' : ""}
-      ${s.error ? `<p class="warntext small">${esc(s.error)}</p>` : ""}
-      <div class="snapshot-actions">${actionBar([
-        manageSpace && cleanup,
-        s.ready && !s.deleting && !s.removed && {label:'Browse files', need:'admin', run:`snapshotFiles(${jsq(vol)},${jsq(s.name)})`},
-        source !== 'system' && source !== 'unknown' && s.ready && !s.deleting && !s.removed && {label:'Roll back', icon:'rollback', need:'admin', run:`lhRevert(${jsq(vol)},${jsq(s.name)},${jsq(label)})`},
-        !manageSpace && cleanup
-      ], {shown:1, label:'More snapshot actions'})}</div>
-      </div></article>`;
-  }).join("") || '<div class="empty small">No snapshots yet.</div>'}
-    <article class="snapshot-point head"><div class="snapshot-marker">${icon("play")}</div><div class="snapshot-content"><b>Volume Head</b><span class="dim small">Live data · now · never deleted as a snapshot</span></div></article></div>`;
+function snapshotSourceLabel(s) {
+  if (s.source === "system") return "System";
+  if (s.source === "scheduled") return "Scheduled";
+  if (s.source === "user" || (!s.source && s.user_created)) return s.restart_preparation ? "Restart preparation" : "User";
+  return "Unknown source";
 }
 
+// Prefer chronological order, but keep each parent before its children even
+// when timestamps are missing or identical. Never guess a link from dates.
+function snapshotGraph(snaps) {
+  const head="volume-head";
+  const rows=snaps.filter(s=>s.name!==head).sort((a,b)=>
+    (Date.parse(a.created)||0)-(Date.parse(b.created)||0) || String(a.name).localeCompare(String(b.name)));
+  const byId=new Map(rows.map(s=>[s.name,s]));
+  const parents=new Map(), unresolved=new Set();
+  function connect(parent,child) {
+    if (!byId.has(parent) || (child!==head && !byId.has(child))) {
+      unresolved.add(byId.has(parent) ? parent : child);
+    }
+    if (parents.has(child) && parents.get(child)!==parent) {
+      unresolved.add(child);
+      unresolved.add(parent);
+      unresolved.add(parents.get(child));
+      parents.set(child,null);
+    } else parents.set(child,parent);
+  }
+  for (const s of rows) {
+    if (s.parent) connect(s.parent,s.name);
+    if (Array.isArray(s.children)) for (const child of s.children) connect(s.name,child);
+  }
+  const sorted=[], seen=new Set();
+  for (const s of rows) {
+    const chain=[], visiting=new Set();
+    for (let id=s.name; byId.has(id) && !seen.has(id); id=parents.get(id)) {
+      if (visiting.has(id)) {
+        for (const cycle of chain.slice(chain.indexOf(id))) {
+          unresolved.add(cycle);
+          parents.set(cycle,null);
+        }
+        break;
+      }
+      visiting.add(id);
+      chain.push(id);
+    }
+    for (const id of chain.reverse()) {
+      seen.add(id);
+      sorted.push(byId.get(id));
+    }
+  }
+  const ids=[...seen,head], index=new Map(ids.map((id,i)=>[id,i]));
+  const links=new Map(sorted.map(s=>[s.name,[]]));
+  for (const id of ids) links.get(parents.get(id))?.push(id);
+  // Continue the current path in the same lane. Reuse a side lane only
+  // after its previous branch has finished.
+  const live = new Set([head]);
+  for (let id=head; byId.has(parents.get(id));) {
+    id=parents.get(id);
+    live.add(id);
+  }
+  const lanes = [], layout = [];
+  let width = 1;
+  const vacant = () => {
+    const free=lanes.indexOf(null);
+    return free<0 ? lanes.length : free;
+  };
+  for (const [i,id] of ids.entries()) {
+    const lines=[];
+    let lane=lanes.indexOf(id);
+    const line = (kind,at,target,end=at) => {
+      lines.push({kind,at,end,live:live.has(target)});
+    };
+    lanes.forEach((next,n)=>{ if (next && next!==id) line("through",n,next); });
+    if (lane<0) lane=vacant();
+    else line("in",lane,id);
+    const children = [...(links.get(id)||[])].sort((a,b)=>
+      Number(live.has(b))-Number(live.has(a)) || index.get(a)-index.get(b));
+    lanes[lane]=children[0] || null;
+    if (children.length) line("out",lane,children[0]);
+    for (const child of children.slice(1)) {
+      const next=vacant();
+      lanes[next]=child;
+      line("fork",lane,child,next);
+    }
+    width=Math.max(width,lanes.length);
+    layout.push({lane,lines,live:live.has(id)});
+  }
+  function rail(i) {
+    const {lane,lines,live:active}=layout[i];
+    const offset = n=>width===1 ? 0 : 100*n/(width-1);
+    const segments=lines.map(l=>{
+      const dir=l.kind==="fork" && l.end<l.at ? " left" : "";
+      return `<i class="snap-edge ${l.kind}${dir}${l.live?" live":""}" style="left:${offset(Math.min(l.at,l.end))}%;width:${offset(Math.abs(l.end-l.at))}%"></i>`;
+    }).join("");
+    return `<div class="snap-rail" aria-hidden="true" style="--rail:${Math.min(84,(width-1)*20)}px"><div>${segments}<i class="snap-dot${active?" live":""}" style="left:${offset(lane)}%"></i></div></div>`;
+  }
+  return {rail,sorted,links,parents,unresolved,incomplete:unresolved.size>0,branched:width>1};
+}
+
+// Dates set the display order only. Use direct links, including branches, for dependencies.
+function snapshotTimeline(snaps, vol, label, manageSpace = false) {
+  const graph=snapshotGraph(snaps);
+  const {sorted,links,parents}=graph;
+  if (!sorted.length) return '<div class="empty small">No snapshots yet.</div>';
+  const byName = new Map(sorted.map((s,i)=>[s.name,i+1]));
+  const live = sorted.find(s=>s.name===parents.get("volume-head"));
+  const time = s => {
+    const d = new Date(s.created);
+    return s.created && Number.isFinite(d.getTime()) ? esc(fmtAt(d)) : "Snapshot time unavailable";
+  };
+  const ref = name => {
+    const id = byName.get(name);
+    return id ? `#${id} · ${time(sorted[id-1])}` : "Snapshot missing from this list";
+  };
+  const liveText = live ? "Uses "+ref(live.name) : "The link to the current volume is unconfirmed.";
+  const available = sorted.filter(s=>s.ready && !s.deleting && !s.removed && !s.error &&
+    ["User","Scheduled","Restart preparation"].includes(snapshotSourceLabel(s))).length;
+  const rows = sorted.map((s,i)=>{
+    const origin = snapshotSourceLabel(s);
+    const system = origin === "System", unknown = origin === "Unknown source";
+    const current = live===s;
+    const children = links.get(s.name).filter(n=>n!=="volume-head");
+    const parent = parents.get(s.name);
+    const missing = graph.unresolved.has(s.name);
+    const pending = s.deleting || s.removed;
+    const status = s.error ? UI.chip("Error","bad") : pending ? UI.chip("cleanup pending","warn")
+      : !s.ready ? UI.chip("Not ready","warn") : "";
+    const users = [current && "live volume", ...children.filter(n=>byName.has(n)).map(n=>"#"+byName.get(n))].filter(Boolean);
+    const usedBy = users.length ? "Used by "+users.slice(0,3).join(", ")+(users.length>3 ? " +"+(users.length-3) : "")
+      : missing || s.children_known===false || !Array.isArray(s.children) ?
+        "Dependencies unconfirmed" : "No direct dependents listed";
+    const reason = current ? "The current volume reads from this snapshot. Cleanup may need to wait for another snapshot."
+      : children.length ? "Cleanup keeps the data other snapshots still use."
+      : "The space freed depends on which blocks are still needed.";
+    const sourceText = system ? "Longhorn created this internal snapshot. It cannot be used for rollback."
+      : unknown ? "Longhorn has not reported the source. Removal and rollback are unavailable."
+      : origin === "Restart preparation" ? "Homestead created this temporary snapshot to speed up recovery after a host restart."
+      : origin === "Scheduled" ? (s.schedule ? "Created by schedule "+esc(s.schedule)+"." : "Created by a recurring storage job.")
+      : "Created on request. The creator’s identity is unavailable.";
+    const cleanup = s.deleting ? {label:"Track cleanup",icon:"clock",run:`lhSnaps(${jsq(vol)},${jsq(label)})`}
+      : {label:manageSpace || system ? "Review cleanup…" : "Delete…",icon:"trash",need:"admin",danger:true,
+         disabled:unknown,run:`lhSnapDel(${jsq(s.name)},${jsq(vol)},${jsq(label)})`};
+    const usable = s.ready && !pending && !s.error;
+    const actions = actionBar([
+      manageSpace && cleanup,
+      usable && {label:"Browse files",need:"admin",run:`snapshotFiles(${jsq(vol)},${jsq(s.name)})`},
+      usable && !system && !unknown && {label:"Roll back",icon:"rollback",need:"admin",run:`lhRevert(${jsq(vol)},${jsq(s.name)},${jsq(label)})`},
+      !manageSpace && cleanup
+    ],{shown:1,label:"More actions for snapshot "+(i+1)});
+    const names = children.map(ref);
+    if (current) names.unshift("Current volume");
+    return `<article class="snapshot-point${system?" system":""}${current?" current":""}">
+      ${graph.rail(i)}
+      <div class="snapshot-content">
+        <div class="snapshot-heading"><span class="snapshot-number">#${i+1}</span><time datetime="${esc(s.created || "")}" data-tip="${esc(s.created || "")}">${time(s)}</time>
+          <strong>${Number.isFinite(s.size_mb) ? esc(bytesText(s.size_mb*1024**2)) : "Size unknown"}</strong></div>
+        <div class="snapshot-tags">${UI.chip(origin,system?"info":"neutral")}${status}
+          <span>${usedBy}</span></div>
+        ${s.error ? `<p class="warntext small">${esc(s.error)}</p>` : ""}
+        <div class="snapshot-tools">
+          <details data-snapshot-key="${esc(JSON.stringify([vol,s.uid || s.name]))}">
+            <summary>How it’s used</summary>
+            <div class="snapshot-facts">
+              <div>${sourceText}</div>
+              <dl><dt>Based on</dt><dd>${parent ? ref(parent) : parent===null ? "Unconfirmed" : s.parent==="" ? "No earlier snapshot listed" : "Unknown"}</dd>
+                <dt>Used by</dt><dd>${names.length ? names.join("<br>") : usedBy}</dd>
+                <dt>Identifier</dt><dd class="mono">${esc(s.name)}</dd></dl>
+              <div>${reason}</div>
+            </div>
+          </details>
+          <div class="snapshot-actions">${actions}</div>
+        </div>
+      </div></article>`;
+  }).join("");
+  return `<div class="snapshot-timeline" aria-label="Snapshot history">
+    <div class="snapshot-caption"><b>${available} restore point${available===1?"":"s"}</b> · Oldest first
+      <div>Sizes include shared data. Cleanup may free less than shown.</div>
+      ${live ? '<div class="snap-legend"><span>Current path</span>'+ (graph.branched ? '<span>Other branches</span>' : '')+'</div>' : ""}
+      ${graph.incomplete ? "<div>Some links are missing or inconsistent. Only confirmed links are drawn.</div>" : ""}</div>
+    ${rows}
+    <div class="snapshot-point head">${graph.rail(sorted.length)}
+      <div class="snapshot-live-card"><span>${icon("play")}</span><div><b>Current volume</b><div>${liveText}</div></div></div>
+    </div></div>`;
+}
+
+function snapshotOpenKeys(root) {
+  return new Set(Array.from(root.querySelectorAll("details[data-snapshot-key][open]"),el=>el.dataset.snapshotKey));
+}
+
+function snapshotRestoreKeys(root,keys) {
+  for (const el of root.querySelectorAll("details[data-snapshot-key]")) el.open=keys.has(el.dataset.snapshotKey);
+}
 let SNAPSHOT_REFRESH = 0, SNAPSHOT_TIMER = null;
 function snapshotQueueHtml(queue, snaps) {
   const items = queue?.items || snaps.filter(s => s.deleting || s.removed).map(s => ({...s, state: "Removal requested"}));
@@ -682,11 +843,19 @@ async function refreshSnapshotDialog(token, vol, label) {
         api("/api/lh/snapshot-progress?volume=" + encodeURIComponent(vol), { signal }).catch(e => ({error: e.message})),
       ]);
       if ($("#snapshot_live") !== host || token !== SNAPSHOT_REFRESH) return false;
-      host.innerHTML = snapshotCleanupHtml(progress, snaps) + `<div class="sec">Snapshots (${snaps.length})</div>` + snapshotTimeline(snaps, vol, label);
+      const html = snapshotCleanupHtml(progress, snaps) + snapshotTimeline(snaps, vol, label);
+      if (host.snapshotHtml === html && host.querySelector(".snapshot-timeline")) return;
+      const open = snapshotOpenKeys(host);
+      host.innerHTML = html;
+      host.snapshotHtml = html;
+      snapshotRestoreKeys(host, open);
       if (window.applyRole) applyRole();
     } catch (e) {
       if (UI.pollCancelled(signal)) return false;
-      if ($("#snapshot_live") === host) host.innerHTML = UI.callout("warn", "The snapshots could not be refreshed", `${esc(String(e.message).replace(/\.$/, ""))}. Homestead is trying again. An earlier cleanup may still be running.`);
+      if ($("#snapshot_live") === host) {
+        host.snapshotHtml = null;
+        host.innerHTML = UI.callout("warn", "The snapshots could not be refreshed", `${esc(String(e.message).replace(/\.$/, ""))}. Homestead is trying again. An earlier cleanup may still be running.`);
+      }
     }
     if ($("#snapshot_live") !== host) return false;
   }, 4000);
@@ -708,8 +877,7 @@ window.lhSnaps = async (vol, label) => {
     if (token !== SNAPSHOT_REFRESH || $("#mtitle").textContent !== "Snapshots · " + label || $("#modal").classList.contains("hidden")) return;
     // One lead, then the timeline; the volume's actions sit in the footer,
     // the main one on the right and the rest in its ⋯ (#501).
-    $("#mbody").innerHTML = `${UI.lead("Oldest first. Select a recovery point to see available actions.")}
-      <div id="snapshot_live" data-token="${token}"><div class="sec">Snapshots (${snaps.length})</div>${snapshotTimeline(snaps, vol, label)}</div>
+    $("#mbody").innerHTML = `<div id="snapshot_live" data-token="${token}">${snapshotTimeline(snaps, vol, label)}</div>
       ${bks.unread ? `<div class="sec">Backups</div>${UI.callout("warn", "This volume's backups could not be read", esc(bks.unread))}`
         : `<div class="sec">Backups (${bks.length})</div>
       ${backupTable(bks, vol, label)}`}
@@ -928,10 +1096,16 @@ window.lhSnapDel = async (name, vol, label) => {
   try {
     const p = await api(`/api/lh/snapshot/delete-plan?volume=${encodeURIComponent(vol)}&name=${encodeURIComponent(name)}`);
     window.__snapshotDeletePlan = p;
-    $("#mbody").innerHTML = `<div class="note"><b>${p.source === "system" ? "System checkpoint cleanup" : "Remove recovery point"}</b><p>${p.source === "system" ? "Longhorn created this snapshot for itself. Homestead asks Longhorn to clean it up, and never removes the live data or forces a removal." : "This snapshot can no longer be used for a rollback. Current files and backups are not deleted."}</p>
-      Longhorn merges shared data and may also clean up other removed or system snapshots on this volume. The snapshot size shown is not the exact space that is freed.</div>
+    const date = p.created && Number.isFinite(Date.parse(p.created)) ? fmtAt(new Date(p.created)) : "Date unavailable";
+    const count = p.dependent_count;
+    const dependents = [p.head_parent && "Current volume", count>0 && `${Number(count)} snapshot${count===1?"":"s"}`].filter(Boolean);
+    $("#mbody").innerHTML = `<div class="snapshot-review">
+      <b>${esc(label || vol)}</b><div class="dim small">${esc(date)} · ${snapshotSourceLabel(p)}${p.schedule ? " · "+esc(p.schedule) : ""}</div>
+      <p>${p.source === "system" ? "Longhorn will try to clear this internal snapshot." : "You will lose this restore point."} Current files and backups stay intact.</p>
+      <div><b>Used by</b> · ${dependents.join(" and ") || (count===0 ? "No direct dependents listed" : "Unknown")}</div>
+      <p class="dim small">Longhorn keeps shared data and may also clean up other pending or internal snapshots. The space freed can be smaller than the snapshot size.</p></div>
       ${p.blockers?.length ? UI.callout("bad", "This is not possible yet", `<ul class="ui-list">${p.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
-        : p.head_parent ? UI.callout("warn", "This is the newest snapshot", "Cleanup may wait until a new snapshot is taken. The job shows this. Homestead does not take snapshots automatically.") : ""}
+        : p.head_parent ? UI.callout("warn", "The current volume uses this snapshot", "Cleanup may wait for the next snapshot. This action does not create one.") : ""}
       <p class="dim small">A job follows the cleanup until the snapshot is removed. Closing this dialog does not stop it. The removal cannot be undone or cancelled.</p>
       ${UI.typedConfirm({ id: "sd_confirm", expect: p.name, oninput: "lhSnapDeleteGate()" })}
       ${UI.actions(`<button data-dialog-dismiss="true" class="btn" onclick="modalBack()">Back</button><button id="sd_go" class="btn danger" data-need="admin" disabled onclick="lhSnapDeleteGo()">Start cleanup job</button>`)}`;
