@@ -30,6 +30,7 @@ import homestead_housekeeping as HOUSEKEEPING
 import homestead_leader as LEADER
 import homestead_lhrebuild as LHREBUILD
 import homestead_rebuild_failures as REBUILD_FAILURES
+import homestead_storage_latency as STORAGE_LATENCY
 import homestead_lifecycle as LC
 import homestead_heartbeats as HEARTBEATS
 import homestead_move as MOVE
@@ -283,6 +284,10 @@ def _detached_copies_loop():
             HELPER_SWEEP.tick()
         except Exception as error:
             print(f"finished helpers not removed: {str(error)[:160]}", flush=True)
+        try:
+            STORAGE_LATENCY.collect(kget)
+        except Exception as error:
+            print(f"storage latency diagnostics unavailable ({type(error).__name__})", flush=True)
 
 
 def allocation_probe_capacity(obj, template):

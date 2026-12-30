@@ -19,6 +19,7 @@ data:
     #!/usr/bin/env python3
     """Read host sensors, devices and disk counters and serve them as JSON."""
     import json, os, platform, re, socket, stat, threading, time
+    from collections import deque
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from homestead_http import BoundedHTTPServer, LimitedHandler
     import sys as _sys
@@ -700,6 +701,58 @@ data:
         return ""
 
 
+    # Keep one second counters between normal 15 s polls. No device opens, test
+    # writes, log scraping or external requests. Only ship physical disks already
+    # recognised by disk_activity. A stalled probe must not delay HTTP requests.
+    _io_samples = deque(maxlen=24)
+    _io_lock = threading.Lock()
+    _io_names = ()
+
+
+    def _io_sample(names):
+        disks = {}
+        for line in (_read(f"{PROC}/diskstats") or "").splitlines():
+            fields = line.split()
+            if len(fields) < 14 or fields[2] not in names:
+                continue
+            try:
+                # Completed reads, read ms, completed writes, write ms,
+                # in flight, busy ms. Keep cumulative values for reset detection.
+                disks[fields[2]] = [int(fields[i]) for i in (3, 6, 7, 10, 11, 12)]
+            except ValueError:
+                continue
+        nic = default_interface()
+        network = {}
+        if nic and re.fullmatch(r"[\w.-]+", nic) and nic not in (".", ".."):
+            base = f"{SYS}/class/net/{nic}"
+            for field in ("carrier_changes", "statistics/rx_missed_errors", "statistics/rx_errors", "statistics/tx_errors"):
+                value = _read(f"{base}/{field}")
+                if value and value.isdecimal():
+                    network[field.split("/")[-1]] = int(value)
+        return [round(time.time(), 3), disks, nic, network]
+
+
+    def _sample_io():
+        while True:
+            time.sleep(1)
+            try:
+                names = _io_names
+                if names:
+                    sample = _io_sample(names)
+                    with _io_lock:
+                        _io_samples.append(sample)
+            except Exception:
+                # Optional diagnostics. Hotplug or a missing counter leaves a gap.
+                continue
+
+
+    def _recent_io(disks):
+        global _io_names
+        _io_names = tuple(row["name"] for row in disks[:32])
+        with _io_lock:
+            return list(_io_samples)
+
+
     def payload(caller=""):
         t, hw = thermal(), hwmon()
         allt = [x["celsius"] for x in t] + [x["celsius"] for x in hw]
@@ -713,6 +766,7 @@ data:
         if pkg is None:
             pkg = next((x["celsius"] for x in t
                         if "x86_pkg" in (x["name"] or "").lower()), None)
+        disks = disk_activity(caller)
         return {"node": os.environ.get("NODE_NAME", socket.gethostname()),
                 "cpu_c": pkg if pkg is not None else (max(allt) if allt else None),
                 "max_c": max(allt) if allt else None,
@@ -721,7 +775,7 @@ data:
                 "thermal": t, "hwmon": hw, "hp_power": hp_power(),
                 "sensors": len(t) + len(hw),
                 "devices": devices(),
-                "disks": disk_activity(caller),
+                "disks": disks, "storage_io": _recent_io(disks),
                 "mounts": mounts(),
                 "disk_links": disk_links(),
                 "uptime_s": uptime(),
@@ -755,6 +809,7 @@ data:
         import signal
         signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
         _DOG[0] = WATCHDOG.start(os.environ.get("NODE_NAME", socket.gethostname()))
+        threading.Thread(target=_sample_io, daemon=True, name="storage-io").start()
         BoundedHTTPServer(("0.0.0.0", 9099), H, max_connections=8).serve_forever()
   smart.py: |
     #!/usr/bin/env python3
