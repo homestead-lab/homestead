@@ -1,6 +1,7 @@
 import copy
 import json
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -179,6 +180,68 @@ class SnapshotDeleteTests(unittest.TestCase):
         sd.resuming(item)
         self.assertEqual("running", sd.resolve(item)[0])
 
+    def _late_job(self):
+        # The transaction takes a real filesystem lock even with fake journal reads.
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(sd.OPS, "DATA_DIR", tmp))
+        item = self.item()
+        item["ref"].update(phase="monitor", since=time.time() - sd.TIMEOUT - 1)
+        item.update(id="late", status="failed", message=sd.TIMEOUT_MESSAGE, finished_at="earlier",
+                    history=[{"s": "failed", "m": sd.TIMEOUT_MESSAGE}])
+        self.engine["spec"]["active"] = True
+        self.engine["status"].update(currentState="running", snapshots={"volume-head": {}})
+        del self.objects[f"{sd.API}/snapshots/expand-200"]
+        self.enterContext(mock.patch.object(sd.OPS, "stored", return_value=[item]))
+        return item
+
+    def test_late_cleanup_is_verified_without_repeating_the_request(self):
+        item = self._late_job()
+        with mock.patch.object(sd.OPS, "_read", return_value=[copy.deepcopy(item)]), \
+                mock.patch.object(sd.OPS, "_write") as write:
+            sd.reconcile_timeouts()
+        write.assert_called_once()
+        saved = write.call_args.args[0][0]
+        self.assertEqual(("succeeded", 100), (saved["status"], saved["progress"]))
+        self.assertEqual(["failed", "succeeded"], [step["s"] for step in saved["history"]])
+        self.assertEqual(self.sent, [])
+
+    def test_late_check_does_not_overwrite_resume_or_erase_other_failures(self):
+        item = self._late_job()
+        with mock.patch.object(sd.OPS, "_read", return_value=[dict(item, status="running")]), \
+                mock.patch.object(sd.OPS, "_write") as write:
+            sd.reconcile_timeouts()
+            with mock.patch.object(sd, "_completed_later") as verify:
+                item["ref"]["phase"] = "request"
+                sd.reconcile_timeouts()
+                item["ref"]["phase"] = "monitor"
+                item["message"] = "Longhorn purge failed"
+                sd.reconcile_timeouts()
+                verify.assert_not_called()
+            write.assert_not_called()
+        self.assertEqual(self.sent, [])
+
+    def test_late_check_retains_record_when_removal_is_uncertain(self):
+        self._late_job()
+        status = self.engine["status"]
+        listing = self.objects[f"{sd.API}/engines"]
+        with mock.patch.object(sd.OPS, "transaction") as transaction:
+            for target, changes in [
+                (self.objects, {f"{sd.API}/snapshots/expand-200": self.snap}),
+                (self.objects, {f"{sd.API}/snapshots/expand-200": None}),
+                (self.volume["metadata"], {"uid": "replaced"}),
+                (listing, {"metadata": {"continue": "next"}}),
+                (listing, {"items": []}),
+                (status, {"snapshots": {}}),
+                (status, {"snapshots": {"volume-head": {}, "expand-200": {}}}),
+                (status, {"currentState": "stopped"}),
+                (status, {"purgeStatus": {"a": {"error": "busy"}}}),
+                (status, {"purgeStatus": {"a": {"isPurging": True}}}),
+            ]:
+                with self.subTest(changes=changes), mock.patch.dict(target, changes):
+                    sd.reconcile_timeouts()
+                    transaction.assert_not_called()
+        self.assertEqual(self.sent, [])
+
     def test_a_refusal_of_the_second_check_ends_the_job_and_sends_nothing(self):
         # #1716: a bare refusal there left the job asking again for an hour.
         item = self.item()
@@ -190,7 +253,6 @@ class SnapshotDeleteTests(unittest.TestCase):
         # #1716: the clock was reset only while the job still said "Carrying on
         # from where it stopped"; a first round the storage fence refused
         # rewrote that, and the next round timed out at once.
-        import tempfile
         import server  # the kind's registrations, as the running app has them
         from fakes.job_store import put
         OPS = server.OPS

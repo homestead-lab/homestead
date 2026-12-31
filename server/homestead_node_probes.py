@@ -131,6 +131,37 @@ def run_round(now=None, smart=False):
         _single.release()
 
 
+def _keep_io(entry, payload, now):
+    # Private diagnostics only. Never forward the sample history to pages.
+    samples = payload.pop("storage_io", None)
+    if not isinstance(samples, list):
+        entry.pop("storage_io", None)
+        return
+    old = (entry.get("payload") or {}).get("numa_source") or {}
+    new = payload.get("numa_source") or {}
+    if old.get("pod") != new.get("pod"):
+        entry.pop("storage_io", None)
+    history = entry.setdefault("storage_io", {})
+    for sample in samples[-24:]:
+        if not isinstance(sample, list) or len(sample) != 4:
+            continue
+        at, disks, nic, network = sample
+        if (type(at) not in (float, int) or not now - 180 <= at <= now + 3
+                or not isinstance(disks, dict) or len(disks) > 32 or not isinstance(nic, str)
+                or not isinstance(network, dict) or len(network) > 4):
+            continue
+        if at not in history and len(json.dumps(sample)) <= 8192:
+            history[at] = sample
+    entry["storage_io"] = {t: history[t] for t in sorted(history)[-180:] if t >= now - 180}
+
+
+def storage_io(node):
+    """Read only the existing probe cache, even if a host is unreachable."""
+    with _lock:
+        entry = _state.get(node, {})
+        return (entry.get("payload") or {}).get("mounts") or [], list(entry.get("storage_io", {}).values())
+
+
 def _run(now, smart):
     pods = _listing()
     listed = {(p.get("spec") or {}).get("nodeName") for p in pods} - {None}
@@ -155,6 +186,7 @@ def _run(now, smart):
             if payload is None:
                 entry["misses"] += 1
             else:
+                _keep_io(entry, payload, now)
                 entry.update(payload=payload, at=now, misses=0, last_ok=now)
         # A host that did not answer its probe this round (refused, timed out)
         # is not asked for SMART either: it would only wait out SMART_TIMEOUT
