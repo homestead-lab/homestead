@@ -1,6 +1,7 @@
 import copy
 import json
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -180,6 +181,9 @@ class SnapshotDeleteTests(unittest.TestCase):
         self.assertEqual("running", sd.resolve(item)[0])
 
     def _late_job(self):
+        # The transaction takes a real filesystem lock even with fake journal reads.
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(sd.OPS, "DATA_DIR", tmp))
         item = self.item()
         item["ref"].update(phase="monitor", since=time.time() - sd.TIMEOUT - 1)
         item.update(id="late", status="failed", message=sd.TIMEOUT_MESSAGE, finished_at="earlier",
@@ -249,7 +253,6 @@ class SnapshotDeleteTests(unittest.TestCase):
         # #1716: the clock was reset only while the job still said "Carrying on
         # from where it stopped"; a first round the storage fence refused
         # rewrote that, and the next round timed out at once.
-        import tempfile
         import server  # the kind's registrations, as the running app has them
         from fakes.job_store import put
         OPS = server.OPS
