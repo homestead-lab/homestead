@@ -50,6 +50,7 @@ import homestead_routes as MODULE_ROUTES
 import homestead_self as SELF
 import homestead_self_data_prepare as SELF_DATA_PREPARE
 import homestead_settle as SETTLE
+import homestead_snapshot_delete as SNAPSHOT_DELETE
 import homestead_storage_guard as STORAGE_GUARD
 import homestead_updates as UPDATES
 import homestead_update_rollouts as ROLLOUTS
@@ -288,6 +289,10 @@ def _detached_copies_loop():
             STORAGE_LATENCY.collect(kget)
         except Exception as error:
             print(f"storage latency diagnostics unavailable ({type(error).__name__})", flush=True)
+        try:
+            SNAPSHOT_DELETE.reconcile_timeouts()
+        except Exception as error:
+            print(f"snapshot cleanup verification unavailable ({type(error).__name__})", flush=True)
 
 
 def allocation_probe_capacity(obj, template):
