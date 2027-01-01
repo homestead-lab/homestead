@@ -118,6 +118,70 @@ class QueueTests(unittest.TestCase):
         self.assertEqual("failed", self.step()["status"])
         self.assertFalse(self.writes)
 
+    def test_cleared_memory_warning_does_not_strand_second_app(self):
+        self.nodes[0]["mem_used_gb"] = 26
+        body = dict(self.body, name="other")
+        high = updates.preview_image_update(body)
+        self.assertTrue(any("host reserve" in w for w in high["capacity"]["warnings"]))
+        self.rows[1]["queue_review"] = high["queue_review"]
+        self.start()
+        self.nodes[0]["mem_used_gb"] = 3
+        self.step()
+        updates.ROLLOUTS.progress.return_value = {"phase": "ready"}
+        self.assertEqual(50, self.step()["progress"])
+        self.assertEqual("submitted", self.step()["image_queue"][1]["phase"])
+        self.assertEqual(["shared", "other"], self.writes)
+
+    def test_new_memory_warning_stops_before_write_and_includes_app_in_review(self):
+        self.start()
+        self.nodes[0]["mem_used_gb"] = 26
+        job = self.step()
+        self.assertIn("new capacity warning", job["message"])
+        self.assertEqual(["not started", "not started"], [r["phase"] for r in job["image_queue"]])
+        self.assertFalse(self.writes)
+
+    def test_live_reading_can_change_but_host_and_warning_threshold_stay_bound(self):
+        def warnings(host, level, threshold):
+            message = f"projected RAM reaches {level}% (warning at {threshold}%)"
+            return queue._checks({"uid": "a", "settled": "b"}, {"warnings": [message],
+                                  "candidates": [{"name": host, "warnings": [message]}]})["warnings"]
+        initial = warnings("host1", 92.1, 90)
+        self.assertEqual(initial, warnings("host1", 91, 90))
+        self.assertNotEqual(initial, warnings("host2", 92.1, 90))
+        self.assertNotEqual(initial, warnings("host1", 92.1, 85))
+
+    def test_modified_warning_approval_rejected_at_admission(self):
+        self.rows[1]["queue_review"]["checks"]["warnings"].append("added")
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            self.start()
+        self.assertFalse(ops.stored())
+
+    def test_prior_release_ticket_still_requires_its_exact_review(self):
+        import homestead_cluster_server as cluster
+        _, capacity, context = cluster.image_update_capacity_plan(self.body, "update", preview=True)
+        key = queue._key(context, capacity)
+        self.rows[0]["queue_review"] = {"key": key, "token": queue.REVIEW.issue(self.body, {"image-queue": key})}
+        self.start()
+        self.assertEqual("submitted", self.step()["image_queue"][0]["phase"])
+        self.assertEqual(["shared"], self.writes)
+
+    def test_prior_release_preflight_failure_returns_unsubmitted_app_for_review(self):
+        rows = [{"ns": "lab", "name": name, "phase": phase}
+                for name, phase in [("first", "ready"), ("second", "failed"), ("third", "waiting")]]
+        saved = {"kind": "image-queue", "status": "failed", "ref": {"items": rows},
+                 "message": "lab/second · The app, image or capacity review changed. Review the update again."}
+        job = ops._public(saved)
+        self.assertIn("Review remaining apps", job["message"])
+        self.assertEqual(["ready", "not started", "not started"], [r["phase"] for r in job["image_queue"]])
+        rows[1]["started"] = 1
+        self.assertEqual("failed", ops._public(saved)["image_queue"][1]["phase"])
+
+    def test_changed_app_requires_new_approval(self):
+        self.start()
+        self.current["spec"]["replicas"] = 0
+        self.assertIn("app configuration changed", self.step()["message"])
+        self.assertFalse(self.writes)
+
     def test_closed_maintenance_window_stops_before_writing(self):
         self.start()
         with patch.object(updates, "enforce_update_policy", side_effect=PermissionError("Window closed")):
@@ -154,7 +218,10 @@ class QueueTests(unittest.TestCase):
     def test_image_changed_after_review(self):
         self.start()
         self.digest = "sha256:" + "c" * 64
-        self.assertEqual("failed", self.step()["status"])
+        job = self.step()
+        self.assertEqual("failed", job["status"])
+        self.assertIn("image changed", job["message"])
+        self.assertEqual("not started", job["image_queue"][0]["phase"])
         self.assertEqual([], self.writes)
 
     def test_failed_rollout_leaves_the_rest_for_review(self):
