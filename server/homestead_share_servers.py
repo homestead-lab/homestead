@@ -17,6 +17,7 @@ import homestead_operations as OPS
 import homestead_platform as PLATFORM
 import homestead_share_recycle as RECYCLE
 import homestead_shares as SHARES
+import homestead_smb_locks as SMB_LOCKS
 
 kget = ksend = build_deployment = None
 shared_classes = default_class = storage_options = None
@@ -42,35 +43,67 @@ def _smb_path(kind, name):
     return f"/api{'/v1' if kind == 'services' else 's/apps/v1'}/namespaces/{SMB_NAMESPACE}/{kind}/{name}"
 
 
-def _smb_new_object(old, name):
-    """Prepare a copied Kubernetes object for POST under its new name."""
-    previous_address = next((item.get("ip", "") for item in
-                             ((old.get("status") or {}).get("loadBalancer") or {}).get("ingress") or []), "")
+# Where a Service keeps its own address: kube-vip's key and MetalLB's two.
+ADDRESS_KEYS = ("kube-vip.io/loadbalancerIPs", "metallb.universe.tf/loadBalancerIPs", "metallb.io/loadBalancerIPs")
+
+
+def _annotated_address(service):
+    """The address a Service asks for in its annotations, by any of ADDRESS_KEYS."""
+    annotations = ((service or {}).get("metadata") or {}).get("annotations") or {}
+    return next((annotations[key] for key in ADDRESS_KEYS if annotations.get(key)), "")
+
+
+def _for_post(old):
+    """A copy of a read object that can be POSTed: what the cluster set on it removed."""
     body = copy.deepcopy(old)
     body.pop("status", None)
     meta = body.setdefault("metadata", {})
     for field in ("resourceVersion", "uid", "generation", "creationTimestamp", "managedFields",
                   "selfLink", "deletionTimestamp", "deletionGracePeriodSeconds", "ownerReferences"):
         meta.pop(field, None)
+    if body.get("kind") == "Service":
+        for field in ("clusterIP", "clusterIPs", "ipFamilies", "healthCheckNodePort"):
+            body["spec"].pop(field, None)
+        for port in body["spec"].get("ports", []) or []:
+            port.pop("nodePort", None)
+    return body
+
+
+def _keep_address(service, old):
+    """Pin a LoadBalancer Service made from `old` to the address `old` had, when
+    only its status says which: an address key it has already is kept as its one."""
+    previous_address = next((item.get("ip", "") for item in
+                             ((old.get("status") or {}).get("loadBalancer") or {}).get("ingress") or []), "")
+    annotations = service["metadata"].setdefault("annotations", {})
+    if (previous_address and service["spec"].get("type") == "LoadBalancer"
+            and not any(key in annotations for key in ADDRESS_KEYS)
+            and not service["spec"].get("loadBalancerIP")):
+        annotations.update(PLATFORM.vip_annotations(previous_address))
+
+
+def _smb_new_object(old, name):
+    """Prepare a copied Kubernetes object for POST under its new name."""
+    body = _for_post(old)
+    meta = body["metadata"]
     meta["name"] = name
     meta.setdefault("labels", {})["app"] = name
     meta["labels"][NAMES.key("managed")] = "true"
     if body.get("kind") == "Service":
         body["spec"]["selector"] = {"app": name}
-        annotations = meta.setdefault("annotations", {})
-        if (previous_address and body["spec"].get("type") == "LoadBalancer"
-                and not any(key in annotations for key in
-                            ("kube-vip.io/loadbalancerIPs", "metallb.universe.tf/loadBalancerIPs"))
-                and not body["spec"].get("loadBalancerIP")):
-            annotations.update(PLATFORM.vip_annotations(previous_address))
-        for field in ("clusterIP", "clusterIPs", "ipFamilies", "healthCheckNodePort"):
-            body["spec"].pop(field, None)
-        for port in body["spec"].get("ports", []) or []:
-            port.pop("nodePort", None)
+        _keep_address(body, old)
     else:
         body["spec"]["selector"] = {"matchLabels": {"app": name}}
         body["spec"]["template"].setdefault("metadata", {}).setdefault("labels", {})["app"] = name
         body["spec"]["template"]["spec"]["containers"][0]["name"] = name
+    return body
+
+
+def _service_as_it_was(old):
+    """The legacy Service a failed cutover puts back: as it was read, its own
+    selector and labels kept, on the same address (pinned as _keep_address does
+    when no key says it), without what the cluster sets, ownerReferences included."""
+    body = _for_post(old)
+    _keep_address(body, old)
     return body
 
 
@@ -94,9 +127,12 @@ def _migrate_samba_locked(legacy):
     new_dep = _smb_new_object(legacy, SMB_NAME)
     replicas = int((legacy.get("spec") or {}).get("replicas", 1) or 0)
     new_dep["spec"]["replicas"] = 0
-    new_dep = SHARES.configured_deployment(new_dep, rows, credentials)
+    new_dep = SHARES.configured_deployment(new_dep, rows, credentials, SHARES.save_logins(legacy, rows, credentials))
     if old_service:
         new_service = _smb_new_object(old_service, SMB_NAME)
+        # What a failed cutover puts back, made now: putting back does not hang on
+        # a platform read that can fail by then (#620).
+        old_again = _service_as_it_was(old_service)
     else:
         cfg = {"name": SMB_NAME, "container_name": SMB_NAME, "image": SAMBA_IMAGE,
                "namespace": SMB_NAMESPACE, "ports": [{"container": 445, "name": "smb", "expose": True}],
@@ -137,8 +173,7 @@ def _migrate_samba_locked(legacy):
             lambda: ksend("PATCH", new_dep_path, {"spec": {"replicas": 0}},
                           ctype="application/merge-patch+json") if made_dep else None,
             lambda: ksend("DELETE", new_svc_path) if made_service else None,
-            lambda: ksend("POST", f"/api/v1/namespaces/{SMB_NAMESPACE}/services",
-                          _smb_new_object(old_service, "samba")) if removed_service else None,
+            lambda: ksend("POST", f"/api/v1/namespaces/{SMB_NAMESPACE}/services", old_again) if removed_service else None,
             lambda: ksend("PATCH", old_dep_path, {"spec": {"replicas": replicas}},
                           ctype="application/merge-patch+json") if stopped_old else None,
             lambda: ksend("DELETE", new_dep_path) if made_dep else None,
@@ -208,8 +243,7 @@ def samba_state():
         svc = KUBE.get_optional(_smb_path("services", SMB_NAME), read=kget) or KUBE.get_optional(
             _smb_path("services", "samba"), read=kget) or {}
         address = next((i.get("ip", "") for i in ((svc.get("status") or {}).get("loadBalancer") or {}).get("ingress") or []), "") \
-            or ((svc.get("metadata") or {}).get("annotations") or {}).get("kube-vip.io/loadbalancerIPs", "") \
-            or ((svc.get("metadata") or {}).get("annotations") or {}).get("metallb.universe.tf/loadBalancerIPs", "") \
+            or _annotated_address(svc) \
             or ((svc.get("spec") or {}).get("loadBalancerIP") or "")
     except Exception:
         pass
@@ -229,7 +263,8 @@ def samba_state():
     in_sync = served == expected_names and not config_error and name == SMB_NAME
     if in_sync:
         try:
-            expected = SHARES.configured_deployment(dep, rows, credentials)
+            expected = SHARES.configured_deployment(dep, rows, credentials,
+                                                    SHARES.login_keys(dep, rows, credentials, read=kget))
             expected_spec = expected["spec"]["template"]["spec"]
             live_spec = dep["spec"]["template"]["spec"]
             expected_container = expected_spec["containers"][0]
@@ -314,9 +349,7 @@ def nfs_state():
     desired = int(((dep or {}).get("spec") or {}).get("replicas", 0) or 0)
     ingress = ((((svc or {}).get("status") or {}).get("loadBalancer") or {}).get("ingress") or [])
     address = next((item.get("ip", "") for item in ingress if item.get("ip")), "")
-    annotations = (((svc or {}).get("metadata") or {}).get("annotations") or {})
-    address = address or annotations.get("kube-vip.io/loadbalancerIPs", "") or annotations.get(
-        "metallb.universe.tf/loadBalancerIPs", "")
+    address = address or _annotated_address(svc)
     return {"installed": bool(dep), "enabled": bool(dep) and desired > 0,
             "name": NFS.NAME, "image": NFS.IMAGE, "exports": names, "address": address,
             "ready": int(((dep or {}).get("status") or {}).get("readyReplicas", 0) or 0),
@@ -597,8 +630,22 @@ def delete_share(b):
     return {"ok": True, **result}
 
 
+def locks_ready(state):
+    return (state.get("name") == SMB_NAME and state.get("ready") == 1
+            and state.get("enabled") and state.get("in_sync"))
+
+
+def _lock_action(body):
+    # Turning off recovery must always work, including while SMB is restarting.
+    if body != {"action": "automatic", "enabled": False, "confirm": True} and not locks_ready(samba_state()):
+        raise ValueError("Wait for the SMB server to be ready and its shares to match the saved settings.")
+    return SMB_LOCKS.action(kget, SMB_NAMESPACE, SMB_NAME, body)
+
+
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
+    ("GET", "/api/shares/locks"): ("admin", lambda request: SMB_LOCKS.view()),
+    ("POST", "/api/shares/locks"): ("admin", lambda request: _lock_action(request.body)),
     ("GET", "/api/shares/server"): ("viewer", lambda request: samba_state()),
     ("GET", "/api/shares/nfs/server"): ("viewer", lambda request: nfs_state()),
     ("GET", "/api/shares/options"): ("admin", lambda request: storage_options()),

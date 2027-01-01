@@ -53,6 +53,25 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue(self.call("GET", "/api/v1/vms/lab/win11")[1]["running"])
         self.assertEqual(25, self.call("GET", "/api/v1/jobs/abc")[1]["progress"])
 
+    def test_node_power_only_reports_known_switches_and_host_editability(self):
+        node = dict(name="k3s-1", status="Ready", uid="uid", boot_id="boot")
+        self.assertIsNone(API._node(node)["hp_power"])
+        switch = "SATA Power Management"
+        hp = {"editable": True, "settings": {switch: "Enable", "Setup Password": "Disable",
+                                            "Runtime Power Management": "unexpected"}}
+        node["temps"] = {"hp_power": hp}
+        self.assertEqual(API._node(node)["hp_power"], {"editable": True, "settings": {switch: "Enable"},
+                                                        "editable_settings": [switch]})
+        for change in (dict(status="Unknown"), dict(schedulable=False), dict(boot_id="")):
+            self.assertFalse(API._node({**node, **change})["hp_power"]["editable"])
+        hp["editable"] = False
+        self.assertFalse(API._node(node)["hp_power"]["editable"])
+        del hp["settings"][switch]
+        self.assertIsNone(API._node(node)["hp_power"])
+        hp.update(editable=True, settings={"After Power Loss": "Power On", "Hyperthreading": "Enable"})
+        self.assertEqual(["After Power Loss"], API._node(node)["hp_power"]["editable_settings"])
+        self.assertEqual("Enable", API._node(node)["hp_power"]["settings"]["Hyperthreading"])
+
     def test_every_answer_has_exactly_its_documented_fields(self):
         for path, schema in (("/api/v1/status", "Status"), ("/api/v1/nodes", "Node"), ("/api/v1/containers", "Container"),
                              ("/api/v1/vms", "VM"), ("/api/v1/alerts", "Alert"), ("/api/v1/jobs/abc", "Job"),

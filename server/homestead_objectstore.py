@@ -492,6 +492,9 @@ def deploy(cfg=None):
         address = _current_address(existing)
     else:
         address = shared_address(port)
+    # The address's settings before anything is written: a platform that could
+    # not be read stops the deploy here, not with no Service.
+    vip_annotations, vip_spec = PLATFORM.vip_annotations(address), PLATFORM.vip_spec(address)
     keys = credentials()
 
     _apply(f"/api/v1/namespaces/{NS}/secrets", SECRET,
@@ -550,8 +553,8 @@ def deploy(cfg=None):
     service = {
         "apiVersion": "v1", "kind": "Service",
         "metadata": {"name": NAME, "namespace": NS, "labels": labels,
-                     "annotations": PLATFORM.vip_annotations(address)},
-        "spec": {"type": "LoadBalancer", "selector": {"app": NAME}, **PLATFORM.vip_spec(address),
+                     "annotations": vip_annotations},
+        "spec": {"type": "LoadBalancer", "selector": {"app": NAME}, **vip_spec,
                  "ports": [{"name": "s3", "port": port, "targetPort": "s3"},
                            {"name": "console", "port": _console_port(port),
                             "targetPort": "console"}]},

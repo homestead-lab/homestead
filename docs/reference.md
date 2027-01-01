@@ -618,7 +618,14 @@ again - on the host come draining it and k3s's uninstall script
 `rke2-uninstall.sh`, or on Harvester maintenance mode and its RKE2 uninstall;
 the page gives the right one. Removing
 the last control-plane node, or one without which etcd loses quorum, is refused;
-volumes whose only healthy copy is on the node must be given up explicitly. It
+volumes with no healthy copy on another host must be given up explicitly. A copy
+counts only when Longhorn has it whole, its host is in the cluster and Ready, and
+Longhorn reports that host and the disk with the copy as Ready. One still being
+rebuilt, on a host that is also down, or on a failed disk does not. A host or
+disk that only takes no new copies still counts. The review
+says why each one does not count. A host that is down may come back, so waiting
+for it is safer than accepting the loss. When the hosts, the disks or the volume copies
+cannot be read, or Longhorn does not give the state this depends on, the check fails instead of showing that nothing is lost. It
 then follows the platform's order: Longhorn stops scheduling there, the
 Kubernetes node is deleted (k3s and RKE2 drop its etcd membership), then - on
 Harvester - its Cluster API machine, then Longhorn's node record once no
@@ -630,7 +637,9 @@ force-stopped so they start on other hosts, its volume attachments are
 released so those volumes can attach elsewhere, the replica records Longhorn
 keeps for it are deleted so it rebuilds them from the remaining copies, and a
 Cluster API machine whose deletion hangs on the missing host has its finalizers
-cleared.
+cleared. The copies are read again just before their records are deleted. The
+record of a volume with no healthy copy on another host is kept, and so is one
+Longhorn refuses to delete: the removal still finishes, and its log names them.
 
 A saved disk job on the host - a V2 disk preparation, a storage allocation,
 Longhorn runtime maintenance, a disk retire still running, or a V2 cleanup with
@@ -1232,7 +1241,7 @@ have yet. Grant it once, wherever you use `kubectl` (a Rancher
 **Kubectl Shell** will do):
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.10.0/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.10.1/deploy/rbac.yaml
 ```
 
 `deploy/rbac.yaml` holds only the permissions - the ServiceAccount, roles and
@@ -1243,7 +1252,7 @@ it cannot update its role.
 Command-line deployment is also available:
 
 ```bash
-TAG=2.10.0 HOST=rancher@your-harvester-node ./scripts/deploy.sh
+TAG=2.10.1 HOST=rancher@your-harvester-node ./scripts/deploy.sh
 ```
 
 ## Image update behaviour
@@ -1663,7 +1672,7 @@ files stay on the disk. Which physical disk holds which folder comes from the
 node probe, which reads the host's mount table.
 
 Hardware features - a Coral, a Zigbee stick - are checked on every host every
-30 seconds, so one plugged in later is found and labelled without a restart;
+20 seconds, so one plugged in later is found and labelled without a restart;
 **Rescan hosts** in Settings → Hardware and storage checks at once.
 
 ### A failed drive
@@ -1860,7 +1869,10 @@ therefore take every working share down with it, so a change is guarded: the
 claim must be Bound and mountable before the Deployment is written, and if the
 pod does not become ready the previous shares are restored and the change is
 refused with the mount error. The guard only reverts when Samba was serving
-beforehand, so a repair still applies to an already-broken Samba.
+beforehand, so a repair still applies to an already-broken Samba. With two
+copies of Homestead, the other copy can change the shares while a change waits
+to start. The previous shares are then not put back over that change, and the
+refusal says so.
 
 A password belongs to the Samba account, not to one share, because Samba keeps
 a single password per user. A second private share for an existing username

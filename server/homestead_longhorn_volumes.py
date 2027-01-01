@@ -7,6 +7,7 @@ Split out of homestead_longhorn (#623); what bind() sets, the shared helpers
 and the routes stay there.
 """
 import homestead_kube as KUBE
+import homestead_recovery_space as RECOVERY_SPACE
 import homestead_names as NAMES
 import homestead_snapshot_delete as SNAPSHOT_DELETE
 import secrets
@@ -323,7 +324,8 @@ def snapshots(volume=None):
             "size_mb": round(int(st.get("size", 0) or 0) / 1048576, 1),
             "ready": bool(st.get("readyToUse")),
             "user_created": bool(st.get("userCreated")),
-            "source": SNAPSHOT_DELETE.source(s),
+            **SNAPSHOT_DELETE.origin(s),
+            "children_known": isinstance(st.get("children"), dict),
             "removed": bool(st.get("markRemoved")),
             "deleting": bool(s["metadata"].get("deletionTimestamp")),
             "parent": st.get("parent", ""), "error": st.get("error", ""),
@@ -333,6 +335,7 @@ def snapshots(volume=None):
 
 
 def create_snapshot(volume, name=None, annotations=None):
+    RECOVERY_SPACE.guard_snapshot(LH.kget, volume)
     # The second alone is not enough: a workload with two volumes has both
     # snapshotted in the same one, and the second name was refused.
     name = name or f"homestead-{int(time.time())}-{secrets.token_hex(3)}"

@@ -89,6 +89,13 @@ class SalvageBlockedTests(unittest.TestCase):
         row = {"volume": "pvc-app", "claim": "apps/app", "own": False, "pressure_recovery": blocked}
         fact, = LHCAP.salvage_alert_facts({"rows": [row]})
         self.assertEqual(("critical", "/volumes?find=app"), (fact["severity"], fact["href"]))
+        # A failed rebuild on a roomy disk cannot rescue the earlier complete copy.
+        incomplete = replica("pvc-app", "node1", "u-nvme", healthy=False, failed=True)
+        incomplete["spec"]["lastHealthyAt"] = "2026-11-01T00:00:00Z"
+        self.assertEqual(blocked, check([incomplete, rep])["pvc-app"])
+        self.assertEqual({}, check([incomplete]))
+        del incomplete["spec"]["healthyAt"]
+        self.assertEqual({}, check([rep, incomplete]))
         self.assertEqual({}, check([rep, replica("pvc-app", "node1", "u-nvme", failed=True)]))
         self.assertEqual({}, check([rep, replica("pvc-app", "node1", "unread", failed=True)]))
         self.assertEqual({}, check([replica("pvc-app", "node1", "u-sata", healthy=False, failed=True)]))

@@ -30,6 +30,12 @@ CONF = "homestead.json"
 STATE_DIR = "/var/lib/homestead-nodeprobe"
 LAST = {"state": "pending", "detail": "the node probe has not been checked yet"}
 _helper_key = None
+# In a pod only: what tells a Homestead in the cluster from one run outside it.
+IN_CLUSTER = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+WATCHDOG = [""]    # why the installed probe's watchdog has nothing to look after, "" when it has or that is unknown
+WATCHDOG_READ = [0.0]     # when that was last looked up (monotonic), and for how long it then stands
+WATCHDOG_STANDS = 60
+POD_UNREAD = [""]  # the error of the last read of Homestead's own pod when it may pass, else ""
 
 
 def bind(_kget, _ksend, namespace, helper_key=None):
@@ -181,6 +187,12 @@ def status():
     and, while the probe's own account is missing on an installed probe, the
     one command that adds it (deploy/rbac.yaml of this release)."""
     result = dict(LAST, account=ACCOUNT[0])
+    if WATCHDOG[0] and time.monotonic() - WATCHDOG_READ[0] >= WATCHDOG_STANDS:
+        WATCHDOG_READ[0] = time.monotonic()
+        if _told():
+            WATCHDOG[0] = ""      # another copy of Homestead has told it since
+    if WATCHDOG[0]:
+        result["detail"] = f"{result['detail'].rstrip('.')}. {WATCHDOG[0]}"
     if ACCOUNT[0] is False and LAST.get("state") not in ("absent", "unknown", "pending"):
         import homestead_self as SELF
         import homestead_version as RELEASE
@@ -248,7 +260,10 @@ def install(version="dev"):
     if not shipped_scripts():
         raise ValueError("this image carries no probe scripts")
     ensure_helper_key()
+    conf, why = _own_data_or_why()
     configmap, daemonset = manifest(version)
+    if conf:
+        configmap["data"][CONF] = json.dumps(conf, sort_keys=True)
     _with_account(daemonset["spec"]["template"]["spec"], account_ready())
     # The helper receives its own key, separate from the account store.
     daemonset["spec"]["template"]["spec"]["volumes"][-1]["secret"]["secretName"] = NAMES.object_name("smart-key", NS, kind="secrets")
@@ -259,6 +274,11 @@ def install(version="dev"):
         except urllib.error.HTTPError as error:
             if error.code != 409:
                 raise
+            # One was there already and stays as it is until the next start.
+            conf, why = _told() != "", why or "Homestead names its data volume when it next starts."
+    WATCHDOG[0] = ""
+    if not conf:
+        _nothing_to_watch(why)
     return _note({"state": "installed",
                   "detail": NAME + " installed. Each host reports once its pod is ready."})
 
@@ -266,6 +286,7 @@ def install(version="dev"):
 def remove():
     """Take the probe away again, including one installed before the rename."""
     removed = []
+    WATCHDOG[0] = ""
     for name in (NAMES.NODEPROBE,):
         for path in ("/apis/apps/v1/namespaces/" + NS + "/daemonsets/" + name,
                      "/api/v1/namespaces/" + NS + "/configmaps/" + name):
@@ -282,18 +303,53 @@ def remove():
 def own_data():
     """What the watchdog looks after: the claims Homestead's own pod mounts,
     and its Deployment, so that it can tell Homestead's pods from a data
-    move's or a restore's. {} when this is not Homestead's pod."""
+    move's or a restore's. {} when this is not Homestead's pod. It runs in
+    Homestead's own namespace, which need not be the probe's (NS): the chart
+    installs them apart."""
+    import homestead_self as SELF
     pod_name = os.environ.get("HOSTNAME", "")
     if not pod_name:
         return {}
-    pod = kget(f"/api/v1/namespaces/{NS}/pods/{pod_name}")
+    pod = kget(f"/api/v1/namespaces/{SELF.NS}/pods/{pod_name}")
     owner = next((row.get("name", "") for row in (pod.get("metadata") or {}).get("ownerReferences") or []
                   if row.get("kind") == "ReplicaSet" and row.get("controller")), "")
     claims = sorted(v["persistentVolumeClaim"]["claimName"] for v in (pod.get("spec") or {}).get("volumes") or []
                     if (v.get("persistentVolumeClaim") or {}).get("claimName"))
     if not owner or "-" not in owner or not claims:
         return {}
-    return {"namespace": NS, "deployment": owner.rsplit("-", 1)[0], "claims": claims}
+    return {"namespace": SELF.NS, "deployment": owner.rsplit("-", 1)[0], "claims": claims}
+
+
+def _own_data_or_why():
+    """(own_data(), "") or, with nothing to name, (None or {}, the reason for a
+    person): None is unread, {} is a pod without a volume to look after."""
+    POD_UNREAD[0] = ""
+    try:
+        conf = own_data()
+    except Exception as error:
+        code = getattr(error, "code", None)
+        why = f"HTTP {code}" if code else (str(error) or type(error).__name__)[:80]
+        if code not in (403, 404):      # refused, or not a pod here: asking again changes nothing
+            POD_UNREAD[0] = why
+        return None, f"Homestead's own pod could not be read ({why}). Homestead tries again, at the latest when it next starts."
+    return conf, "" if conf else "Homestead's pod has no volume claim, or no Deployment runs it."
+
+
+def _told():
+    """What the probe's ConfigMap names to the watchdog, "" for nothing, None unread."""
+    try:
+        return (kget(f"/api/v1/namespaces/{NS}/configmaps/{NAME}").get("data") or {}).get(CONF) or ""
+    except Exception:
+        return None
+
+
+def _nothing_to_watch(why):
+    """Keep, for status(), that the watchdog has nothing to look after. Not
+    when Homestead runs outside the cluster: it has no pod to name there."""
+    WATCHDOG_READ[0] = time.monotonic()
+    if os.path.exists(IN_CLUSTER):
+        WATCHDOG[0] = ("The watchdog, which frees Homestead's data volume when it is stuck after a restart, "
+                       f"has nothing to look after. {why}")
 
 
 def _within(want, have):
@@ -315,6 +371,19 @@ MANAGED_IMAGES = ("python:3.12-alpine",)
 EARLIER_IMAGES = ("ghcr.io/wjcloudy/homestead:",)
 
 
+# No release has renamed or dropped a container or volume of the probe so far.
+# One that does has to take the old name away here, or it stays for good.
+def _kept(want, have):
+    """The pod spec to write: this release's, with what the installed one has
+    besides it - a node selector, a priority, and containers and volumes of
+    other names, such as the VM placement helper's (homestead_allocation_probe)."""
+    spec = {**have, **want}
+    for field in ("containers", "volumes"):
+        ours = {row["name"] for row in want[field]}
+        spec[field] = want[field] + [row for row in have.get(field) or [] if row.get("name") not in ours]
+    return spec
+
+
 def _template(name, version):
     """Bring the installed DaemonSet's pod spec up to this release: its
     images, the watchdog's record folder, and whatever comes next. A probe
@@ -332,12 +401,12 @@ def _template(name, version):
     for volume in want["volumes"]:
         if volume["name"] == "auth":
             volume["secret"]["secretName"] = NAMES.object_name("smart-key")
+    want = _kept(want, have)
     if _within(want, have):
         return ""
-    # What someone added to the pod spec (a node selector, a priority) stays.
     ksend("PATCH", path, [
         {"op": "test", "path": "/metadata/resourceVersion", "value": (ds.get("metadata") or {}).get("resourceVersion")},
-        {"op": "replace", "path": "/spec/template/spec", "value": {**have, **want}}],
+        {"op": "replace", "path": "/spec/template/spec", "value": want}],
         ctype="application/json-patch+json")
     return "pod spec updated to this release"
 
@@ -345,6 +414,7 @@ def _template(name, version):
 def reconcile(version=""):
     """Bring the installed probe up to this release: its scripts, what the
     watchdog looks after, and its pod spec."""
+    WATCHDOG[0] = POD_UNREAD[0] = ""
     scripts = shipped_scripts()
     if not scripts:
         return _note({"state": "unknown", "detail": "this image carries no probe scripts"})
@@ -356,10 +426,7 @@ def reconcile(version=""):
         # sidecar is privileged, which is the operator's decision to make.
         return _note({"state": "absent", "detail": "the node probe is not installed"})
     ensure_helper_key()
-    try:
-        conf = own_data()
-    except Exception:
-        conf = None          # unread: whatever the probe was told before stays
+    conf, why = _own_data_or_why()      # unread: whatever the probe was told before stays
     if _helper_key:
         ds_path = "/apis/apps/v1/namespaces/" + NS + "/daemonsets/" + name
         ds = kget(ds_path)
@@ -373,6 +440,8 @@ def reconcile(version=""):
     data = current.get("data", {}) or {}
     stale = not all(data.get(key) == value for key, value in scripts.items())
     told = json.dumps(conf, sort_keys=True) if conf else data.get(CONF)
+    if not told:
+        _nothing_to_watch(why)
     try:
         spec_note = _template(name, version or "dev")
     except Exception as error:
@@ -385,10 +454,11 @@ def reconcile(version=""):
     wanted = dict(data, **scripts)
     if told:
         wanted[CONF] = told
+    meta = current.get("metadata") or {}      # its labels and annotations stay: Helm knows its own objects by them
     ksend("PUT", "/api/v1/namespaces/" + NS + "/configmaps/" + name,
           {"apiVersion": "v1", "kind": "ConfigMap",
-           "metadata": {"name": name, "namespace": NS,
-                        "annotations": {NAMES.key("probe-scripts"): version or "unknown"}},
+           "metadata": {"name": name, "namespace": NS, "labels": meta.get("labels") or {},
+                        "annotations": {**(meta.get("annotations") or {}), NAMES.key("probe-scripts"): version or "unknown"}},
            "data": wanted})
     if not stale:
         # Only what the watchdog looks after changed: the probe reads it at

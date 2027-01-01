@@ -64,8 +64,14 @@ async function lhSettingsPaint() {
       <h3>Disk space</h3>
       <div class="lh-limits">
         ${number("lh_over","Over-provisioning",cap.over_provisioning,100,1000,"At 100%, Longhorn can allocate the size of the disk. Higher values risk running out of space if volumes fill up.","%")}
-        ${number("lh_min","Minimum free space",cap.minimal_available,0,100,"Longhorn stops placing new copies on a disk below this reserve.","%")}
+        ${number("lh_min","Minimum free space",cap.minimal_available,0,100,"Below this limit Longhorn stops placing copies and Homestead pauses new snapshots on that disk.","%")}
       </div>
+      ${cap.recovery_minimum != null ? settingRow("Allow recovery below the normal limit",
+        "Temporarily pause new copies across the cluster so Longhorn can restart an existing copy. Normal limits return after the attempt. If Homestead stops, restoration waits for it to return.",
+        `<select aria-label="Recovery minimum free space" id="lh_recovery" ${admin && !cap.recovery_active ? "" : "disabled"}>
+          <option value="0">Off</option>${[...new Set([5,8,10,15,cap.recovery_minimum])].filter(v=>v>=5 && (v<cap.minimal_available || v===cap.recovery_minimum)).sort((a,b)=>a-b)
+            .map(v=>`<option value="${Number(v)}" ${cap.recovery_minimum===v?"selected":""}>Above ${Number(v)}% free</option>`).join("")}</select>`) : ""}
+      ${cap.recovery_active ? UI.callout("warn","Storage recovery in progress","Wait for normal settings to return before making changes.") : ""}
       ${UI.more("Capacity by host",capacity,false,"lh-capacity")}
     </div>
     <div class="lh-group">
@@ -140,7 +146,7 @@ window.lhSettingsSave = async () => {
     if (el.validity && !el.validity.valid) window.hardwarePanel?.("lhSettingsCard");
     if (!el.reportValidity()) throw new Error("Check the highlighted storage setting.");
   }
-  const keys = {lh_over:"over_provisioning",lh_min:"minimal_available",lh_rebuild:"rebuild_limit",
+  const keys = {lh_over:"over_provisioning",lh_min:"minimal_available",lh_recovery:"recovery_minimum",lh_rebuild:"rebuild_limit",
     lh_replenish:"replenish_wait",lh_rwxfast:"rwx_fast_failover",lh_nodedown:"node_down"};
   const values = {};
   for (const el of edits) {

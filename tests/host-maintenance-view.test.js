@@ -304,6 +304,7 @@ test("Host actions opens the same when its maintenance can't be read", async () 
   await t.c.nodeActions("node1");
   const html = t.shown.modal.at(-1)[1];
   assert.match(html, /nodePowerReview/, "the rest is all there");
+  assert.match(html, /openHostHardware/, "Hardware opens directly from the host menu");
   assert.doesNotMatch(html, /hostMaintenance/, "and it offers nothing that acts on a guess");
 });
 

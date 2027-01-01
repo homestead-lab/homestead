@@ -6,7 +6,7 @@ import os
 import sys
 import unittest
 import urllib.error
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
 import homestead_cluster_shutdown as S
@@ -170,7 +170,7 @@ class Fake:
 
     def start(self):
         plan = self.s.review()
-        ops = Mock()
+        ops = MagicMock()
         ops.start.return_value = {"id": "job"}
         self.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, ops)
         return S.Coordinator(self.s, self.journal["metadata"]["uid"], self.s.state()["run"])
@@ -300,7 +300,7 @@ class ShutdownTests(unittest.TestCase):
 
     def test_a_shutdown_the_ups_rule_starts_says_so_in_its_job_and_record(self):
         plan = self.f.s.review()
-        ops = Mock()
+        ops = MagicMock()
         ops.start.return_value = {"id": "job"}
         self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, ops,
                        origin={"by": "ups", "outage": "cut-1"})
@@ -311,7 +311,7 @@ class ShutdownTests(unittest.TestCase):
 
     def test_a_shutdown_a_person_starts_is_as_before(self):
         plan = self.f.s.review()
-        ops = Mock()
+        ops = MagicMock()
         ops.start.return_value = {"id": "job"}
         self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, ops)
         self.assertNotIn("origin", self.f.s.state())
@@ -322,7 +322,7 @@ class ShutdownTests(unittest.TestCase):
         plan = self.f.s.review()
         for origin in ({"by": "cron"}, "ups", {}):
             with self.assertRaisesRegex(ValueError, "does not know"):
-                self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, Mock(), origin=origin)
+                self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, MagicMock(), origin=origin)
         self.assertIsNone(self.f.journal)
         self.assertFalse(self.f.calls)
 
@@ -330,15 +330,15 @@ class ShutdownTests(unittest.TestCase):
         self.f.nodes[0]["status"]["conditions"][0]["status"] = "False"
         plan = self.f.s.review()
         with self.assertRaises(ValueError):
-            self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, Mock(), origin={"by": "ups"})
+            self.f.s.start({"confirm": S.CONFIRM, "review_token": plan["review_token"]}, MagicMock(), origin={"by": "ups"})
         self.f.nodes[0]["status"]["conditions"][0]["status"] = "True"
         with self.assertRaisesRegex(ValueError, "changed"):
-            self.f.s.start({"confirm": S.CONFIRM, "review_token": "old"}, Mock(), origin={"by": "ups"})
+            self.f.s.start({"confirm": S.CONFIRM, "review_token": "old"}, MagicMock(), origin={"by": "ups"})
         self.assertFalse(self.f.calls)
 
     def test_typed_confirmation_and_changed_review_have_no_effect(self):
         for body in ({"confirm": "yes"}, {"confirm": S.CONFIRM, "review_token": "old"}):
-            with self.assertRaises(ValueError): self.f.s.start(body, Mock())
+            with self.assertRaises(ValueError): self.f.s.start(body, MagicMock())
         self.assertFalse(self.f.calls)
 
     def test_a_vm_no_virtualmachine_manages_blocks_before_any_mutation(self):
@@ -713,6 +713,24 @@ class ServerShutdownTests(unittest.TestCase):
     def test_a_move_is_listed_once_and_a_finished_one_not_at_all(self):
         self.assertEqual(1, len(self.busy(self.move("running", "copying"))))
         self.assertEqual([], self.busy(self.move("failed", "rolled-back"), self.move("succeeded", "done", "move-2")))
+
+    def test_its_host_helpers_are_looked_for_where_hostrun_makes_them(self):
+        from unittest import mock
+        import homestead_hostrun as HOSTRUN
+        with mock.patch.object(HOSTRUN, "NS", "apps"):
+            self.assertEqual("apps", self.CLUSTER.cluster_shutdown().helpers)
+
+    def test_an_unrecovered_failed_disk_job_is_a_named_blocker(self):
+        job = {**self.move("failed", "growing"), "kind": "disk-allocation", "title": "Give space",
+               "resource": {"kind": "Node", "name": "b"}, "ref": {"node": "b", "phase": "growing"}}
+        self.assertEqual(["Finish disk preparation before upgrading V2 instance managers or shutting down hosts."], self.busy(job))
+        self.assertEqual([], self.busy({**job, "ref": {"node": "b", "phase": "complete"}}))
+
+    def test_a_disk_change_on_any_host_blocks_the_shutdown_until_it_ends(self):
+        from fakes import disk_change
+        with disk_change.running("node-2"):
+            self.assertEqual("Setting up /dev/sdb is running on node-2", self.CLUSTER.cluster_shutdown().disk_change())
+        self.assertEqual("", self.CLUSTER.cluster_shutdown().disk_change())
 
     def test_its_own_writes_skip_the_fence_and_say_who_made_them(self):
         from unittest import mock

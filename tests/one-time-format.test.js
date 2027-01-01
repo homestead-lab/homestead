@@ -20,6 +20,8 @@ test("a time this year has no year and no seconds; another year's says its year"
   assert.doesNotMatch(now, /:10\b/, "no seconds");
   assert.doesNotMatch(now, new RegExp(String(year)));
   assert.match(run(`fmtAt("2019-03-04T08:09:10Z")`), /2019/);
+  assert.equal(run(`fmtAt("2019-03-04T08:09:10Z", {compact:true})`), "2019-03-04");
+  assert.equal(run(`fmtAt("${year}-03-04T08:09:10Z", {compact:true})`), now);
 });
 
 test("fmtWhen takes an API time as ISO text or epoch seconds, and gives UTC on hover", () => {

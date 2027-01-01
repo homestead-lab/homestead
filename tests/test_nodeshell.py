@@ -44,6 +44,11 @@ class NodeShellTests(unittest.TestCase):
         self.assertEqual([{"operator": "Exists"}], spec["tolerations"], "a cordoned or tainted node still opens")
         self.assertEqual(8 * 3600, spec["activeDeadlineSeconds"])
 
+    def test_the_helper_starts_without_a_cluster_token(self):
+        self.cluster()
+        SHELL.open_shell("node-1", sleep=lambda s: None)
+        self.assertIs(False, K.kget(HELPER)["spec"].get("automountServiceAccountToken"))
+
     def test_opening_starts_the_helper_and_enters_the_host(self):
         kube = self.cluster()
         target = SHELL.open_shell("node-1", sleep=lambda s: None)

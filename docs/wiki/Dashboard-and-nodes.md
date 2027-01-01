@@ -567,9 +567,35 @@ unsupported, not failed.
 
 ## Hardware
 
+Open **Hosts → Hardware** on the host card or choose **Open hardware** from
+its **…** menu. On a phone, select the host in the comparison first.
+
+On supported HP hosts, **HP BIOS power settings** shows settings the host
+firmware reports. Under **Startup and recovery**, choose what happens when
+AC power returns after an outage. **Turn on** starts the host automatically,
+**Stay off** leaves it off and **Restore previous state** starts it only if it
+was running before the outage. Startup delay, Wake on LAN, S5 power saving
+and Fast Boot appear where supported. S5 power saving may prevent network wake.
+
+**Performance and power** includes Turbo Boost, PCI Express, runtime power
+management, extended idle states and SATA. CPU virtualization, device
+virtualization and Hyper-Threading are view only. Changing them can affect
+VM availability or host capacity.
+
+An administrator can change one setting at a time after
+confirming the host name. Password-protected settings are read-only. Saving
+does not restart the host. Plan a managed restart to apply the change.
+If network or disk access is lost, restoring the setting may require physical
+access to BIOS Setup.
+
+After an update the power controls appear when the host probe reports again.
+The read-only MCP tool `list_nodes` and `GET /api/v1/nodes` include `hp_power`.
+It lists the detected values and which settings an administrator can review for a
+change in Hardware. A null value means no supported settings were reported.
+
 **Settings → Hardware and storage** names devices on your hosts - a Coral TPU, a Zigbee
 stick, an Intel iGPU - as hardware features containers can ask for. Hosts are
-checked every 30 seconds, so a device plugged in later is found without a
+checked every 20 seconds, so a device plugged in later is found without a
 restart; **Rescan hosts** checks at once. A container given a feature is kept
 on a host that has it. See [Containers](Containers#hardware).
 
@@ -592,8 +618,10 @@ lists offline hosts and resources left behind after a removal.
 - **More → Remove a host** takes out a host that has failed
   or is being retired - on Harvester, k3s, RKE2 or plain Kubernetes. It lists
   the hosts, failed ones first, and checks before anything changes: etcd
-  quorum, volumes whose only copy it held (named by claim and the apps using
-  them), volumes kept on the host itself (k3s's `local-path`), and apps pinned
+  quorum, volumes with no healthy copy on another host (named by claim and the
+  apps using them, with the reason another copy does not count: it is still being
+  rebuilt, its host is also down and may come back, or its disk has failed),
+  volumes kept on the host itself (k3s's `local-path`), and apps pinned
   to it. Anything lost must be ticked as accepted. **It is gone for good**
   also force-stops what it held, lets pinned apps run elsewhere, and makes
   its local volumes again empty, so their apps can start on another host.

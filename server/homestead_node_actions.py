@@ -352,6 +352,8 @@ def _send_power(node, action, steps, rep, report):
         "spec": {
             "nodeName": node, "hostPID": True, "hostIPC": True, "hostNetwork": True,
             "restartPolicy": "Never", "terminationGracePeriodSeconds": 1,
+            # The command runs on the host itself; the pod needs no API access.
+            "automountServiceAccountToken": False,
             "tolerations": [{"operator": "Exists"}],
             "containers": [{
                 "name": "power",

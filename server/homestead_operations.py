@@ -8,6 +8,7 @@ are deliberately excluded.
 """
 import homestead_job_cadence as CADENCE
 import homestead_job_errors as ERRORS
+import homestead_image_queue as IMAGE_QUEUE
 import homestead_kube as KUBE
 import homestead_leader as LEADER
 import homestead_shared as SHARED
@@ -395,6 +396,8 @@ def start(kind, title, resource, href, ref, message="Waiting for Kubernetes", un
         if why:
             raise ValueError(why)
         STORAGE_CONFLICTS.require_clear(items, kind, ref, resource)
+        import homestead_disk_host_lock as HOST_LOCK   # it imports this module
+        HOST_LOCK.require_free(kind, ref)
         items.append(item)
         _write(items)
     advance_soon()  # its first step runs within a tick on the leader, not after the idle wait
@@ -741,6 +744,7 @@ def _view_reclass(item, out):
 # function(item, out), run last, after "resumable" is set. These were branches
 # of _public; they move to the modules that own each kind later (#622).
 VIEWS = {
+    "image-queue": IMAGE_QUEUE.view,
     "disk-v2-convert": _view_disk_v2,
     "k3s-cluster": _view_k3s_cluster,
     "auto-update": _view_auto_update,
@@ -849,6 +853,10 @@ def _elapsed(seconds):
 def _deployment(item):
     ref = item["ref"]
     state = deployment_progress(ref["namespace"], ref["name"])
+    return rollout_status(state)
+
+
+def rollout_status(state):
     desired = max(0, int(state.get("desired", 0) or 0))
     ready = max(0, int(state.get("ready", 0) or 0))
     progress = 100 if state.get("phase") == "ready" else (
@@ -1245,6 +1253,7 @@ def endpoint_rows(endpoint_slice):
 
 
 RESOLVERS = {
+    "image-queue": IMAGE_QUEUE.resolve,
     "deployment": _deployment,
     "image-update": _deployment,
     "image-rollback": _deployment,
@@ -1529,7 +1538,7 @@ def _tidy_job_locks(now):
 # lock across it (job_held) and save with checkpoint(), so a request never runs
 # beside the job's step and the store's lock is not held across the script.
 # A host-gone end (homestead_host_gone) runs no script and uses job_transaction.
-OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console", "restart-prep",
+OUTSIDE_LOCK = {"host-os", "host-bond", "host-bridge", "workload-copy", "weekly-trim", "host-console", "restart-prep", "image-queue",
                 "disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup"}
 # How long such a request waits for the job's step to end before it says so.
 REQUEST_WAIT = 10
@@ -1537,7 +1546,7 @@ STEPPING = "This job is taking a step right now. Try again in a moment."
 # Of those, the kinds whose cancel runs at once, as it did while they were
 # resolved under the store's lock (it waits for a step in flight, as their
 # other requests do), rather than being recorded for the loop to apply.
-STEP_THEN_REQUEST = {"disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup"}
+STEP_THEN_REQUEST = {"disk-v2-convert", "longhorn-runtime", "disk-allocation", "longhorn-v2-cleanup", "image-queue"}
 _resolving = threading.local()
 
 
@@ -1669,6 +1678,8 @@ def step_claims(item):
         return {("host", node)} if node else {("all",)}
     if kind == "workload-copy":
         return {("object", ns, name) for ns, name in _vm_targets(kind, ref)} or {("all",)}
+    if kind == "image-queue":
+        return {("object", row["ns"], row["name"]) for row in ref.get("items", [])} or {("object", "*")}
     if kind == "longhorn-v2-cleanup":
         # Each host it releases memory on, and Longhorn's V2 setting it may turn off.
         rows = ref.get("nodes") if isinstance(ref.get("nodes"), list) else []

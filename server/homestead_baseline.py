@@ -89,11 +89,16 @@ def _needed(p):
     return [part for part in PARTS if part != "macvtap" or (p.get("kubevirt") and macvtap is not None)]
 
 
+MULTUS_UNREAD = "Homestead could not read whether Multus is installed. Try again in a moment."
+
+
 def parts(p, status):
-    """Each part: whether it is there, on its way, or missing."""
+    """Each part: whether it is there, on its way, or missing; or unread,
+    the reason, when that could not be read (it is then none of them)."""
     out = []
     kube_vip, multus = status.get("kube_vip") or {}, status.get("multus") or {}
     for part in _needed(p):
+        unread = ""
         if part == "kube-vip":
             # MetalLB gives VIPs too: then kube-vip is not needed.
             installed = p.get("load_balancer") in ("kube-vip", "metallb")
@@ -106,9 +111,10 @@ def parts(p, status):
             installed = bool(multus.get("ready") or multus.get("installed"))
             installing = bool(multus.get("installing"))
             by = "Multus"
+            unread = MULTUS_UNREAD if multus.get("unread") and not installed and not installing else ""
         out.append({"id": part, "name": NAMES[part], "why": WHY[part], "installed": installed,
                     "installing": installing and not installed, "by": by if installed else "",
-                    "missing": not installed and not installing})
+                    "missing": not installed and not installing and not unread, "unread": unread})
     return out
 
 
@@ -293,7 +299,10 @@ def install(which=None, versions=None, reason="asked"):
         installers = {"kube-vip": addons.install_kube_vip, "multus": addons.install_multus,
                       "macvtap": getattr(macvtap, "install", None)}
         state = _load()
-        done, results = state.setdefault("done", {}), []
+        done = state.setdefault("done", {})
+        # Not known to be missing, so not tried: held, and the next tick asks again.
+        results = [{"id": part, "ok": False, "held": True, "unread": True, "detail": rows[part]["unread"]}
+                   for part in (which or PARTS) if part in rows and rows[part]["unread"]]
         for part in wanted:
             cfg = {"version": versions[part]} if versions.get(part) else {}
             try:
@@ -302,7 +311,9 @@ def install(which=None, versions=None, reason="asked"):
                 results.append({"id": part, "ok": True, "detail": result.get("detail", ""), "job": result.get("job", "")})
             except addons.Held as error:
                 # Not tried, so not recorded: the next tick asks again.
-                results.append({"id": part, "ok": False, "held": True, "detail": str(error)[:400]})
+                # Unread: what is there could not be read. Otherwise it waits, as for CPU (preemption_hold).
+                unread = isinstance(error, getattr(addons, "Unread", ()))
+                results.append({"id": part, "ok": False, "held": True, "unread": unread, "detail": str(error)[:400]})
             except Exception as error:
                 done[part] = {"at": int(time.time()), "version": cfg.get("version", ""), "reason": reason,
                               "error": str(error)[:240]}
@@ -339,7 +350,7 @@ def tick():
     results = install(pending, wanted, reason="installer")
     for row in results:
         print(f"platform: {NAMES[row['id']]} (requested at installation): "
-              f"{'installing' if row['ok'] else 'waiting' if row.get('held') else 'installation failed'}: "
+              f"{'installing' if row['ok'] else 'not checked' if row.get('unread') else 'waiting' if row.get('held') else 'installation failed'}: "
               f"{row['detail']}", flush=True)
     # Marked as seen even when already there, so it is not asked again -
     # except a part held back, which is asked again on the next tick.
@@ -373,10 +384,16 @@ def _install_route(request):
             if row["ok"] and row.get("job"):
                 row["operation"] = operation(row, "Install")
     done = [NAMES[row["id"]] for row in results if row["ok"]]
-    failed = [f"{NAMES[row['id']]}: {row['detail']}" for row in results if not row["ok"]]
-    return {"ok": not failed, "results": results,
-            "detail": (f"Installing {' and '.join(done)}" if done else "All required components are installed")
-                      + (f". Failed: {'; '.join(failed)}" if failed else "")}
+    held = [f"{NAMES[row['id']]} could not be checked, so it was not installed: {row['detail']}" if row.get("unread")
+            else f"{NAMES[row['id']]} was not installed now: {row['detail']}"
+            for row in results if row.get("held")]
+    failed = [f"{NAMES[row['id']]}: {row['detail']}" for row in results if not row["ok"] and not row.get("held")]
+    # "All required components are installed" only when nothing was held or failed.
+    said = ([f"Installing {' and '.join(done)}"] if done else []) + held + ([f"Failed: {'; '.join(failed)}"] if failed else [])
+    # One full stop between sentences, where a reason already ends in one.
+    detail = ". ".join(line.rstrip(".") for line in said) + ("." if said and said[-1].endswith(".") else "")
+    return {"ok": not held and not failed, "results": results,
+            "detail": detail or "All required components are installed"}
 
 
 # Its routes and who may use them (homestead_routes.py).

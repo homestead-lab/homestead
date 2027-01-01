@@ -68,7 +68,7 @@ function workloadSummary(rows, { q = "", group = "", updateCount = 0, updateErro
   return UI.summary({ head: `<b>${head}</b>`, parts: [...apps,
     stopped && running.length && { text: `${plural(stopped, "app is", "apps are")} stopped`, note: true },
     updateCount && { text: `${updateCount === 1 ? "An update is" : "Updates are"} ready for ${plural(updateCount, "app", "apps")}`, tone: "info", run: "imageUpdateCenter()" },
-    updateErrors && { text: `${plural(updateErrors, "image", "images")} could not be checked`, tone: "bad", className: "sum-checks", run: "imageUpdateCenter()", tip: "Every other image was compared with its registry" },
+    updateErrors && { text: `${plural(updateErrors, "image", "images")} could not be checked`, tone: "warn", className: "sum-checks", run: "imageUpdateCenter()", tip: "Open Image updates for details or try again later." },
     unchecked && { text: `${plural(unchecked, "image has", "images have")} not been checked yet`, note: true, tip: "Stopped or still starting, so not yet compared with their registries. They are marked ? in the list." },
   ], narrow: { head: `<b>${head.replace(" running normally.", " running.")}</b>`, parts: apps } });
 }
@@ -116,6 +116,17 @@ function platformTag(w) {
   return `<span class="pill slim info" data-tip="Part of ${esc(w.platform)}, run by its operator, which undoes any change made here. It is upgraded with ${esc(w.platform)} under System → Cluster → Platform versions." onclick="go('cluster')" style="cursor:pointer">${esc(w.platform)}</span>`;
 }
 
+function workloadLogoAction(w, group) {
+  if (w.managed_smb || w.managed_nfs || w.homestead === "self" || w.homestead === "objectstore" || w.platform) return null;
+  return { label: "Change logo", icon: "logo", need: "operator", group, ariaLabel: `Change logo for ${w.name}`,
+    run: `wlLogo(${jsq(w.ns)},${jsq(w.name)})` };
+}
+function workloadLogoButton(w) {
+  const action = workloadLogoAction(w);
+  if (!action || !window.can?.(action.need)) return "";
+  return `<button type="button" class="wl-logo" data-need="${action.need}" aria-label="${esc(action.ariaLabel)}"
+    data-tip="Change logo" onclick="${action.run}">${appAvatar(w.name, w.icon)}${icon("edit")}</button>`;
+}
 /* The same actions for a card and a row: a row shows them as icons. */
 function workloadActions(w, update, off, compact = false) {
   return actionBar(workloadActionItems(w, update, off), {label:`More actions for ${w.name}`,iconOnly:compact});
@@ -140,6 +151,7 @@ function workloadActionItems(w, update, off) {
     !off && item("Stop", w.self ? `wlStopSelf(${ns},${name})` : `wlScale(${ns},${name},0)`, "stop", {need:"operator"}),
     item("Console", `wlConsole(${ns},${name})`, "console", {need:"operator",tip:"Open a recorded shell in a running container"}),
     item("Edit", `wlEdit(${ns},${name})`, "edit", {need:"operator"}),
+    workloadLogoAction(w),
     // Reconcile now (#742): only for an app Flux applies, and only for an admin.
     gitopsReconcileItem(w),
     FLEET.view?.linked && !w.self && item("Move to cluster", `moveToCluster('container',${name},${jsq(w.site?.handle || "")},'move',${jsq(w.ns)})`, "move", {need:"admin"}),
@@ -147,7 +159,6 @@ function workloadActionItems(w, update, off) {
     (w.ports || []).length > 1 && item("Main port", `wlPrimaryPort(${ns},${name})`, "ext"),
     item("Placement", `wlPlacement(${ns},${name})`, "node"),
     item("Group", `wlGroup(${ns},${name})`, "list", {need:"operator"}),
-    item("Logo", `wlLogo(${ns},${name})`, "logo", {need:"operator",tip:"Choose a logo from the app store"}),
     item("Monitoring", `wlMonitoring(${ns},${name})`, "pulse", {tip:"Whether it responds at its address, checked every minute"}),
     item("History", `wlHistory(${ns},${name})`, "clock", {tip:"Who changed it, when and what, with Undo"}),
     item("Search logs", `logSearch(${ns},${name})`, "search", {tip:"Find a line in its recent logs"}),
@@ -195,6 +206,7 @@ function workloadMenuItems(w, update, off) {
     item("Diagnostics", `wlDiagnostics(${ns},${name})`, "bug", {group:"Use"}),
     canUpdate && item("Update image", `imageUpdateReview(${ns},${name})`, "update", {need:"operator", group:"Change"}),
     item("Edit settings", `wlEdit(${ns},${name})`, "edit", {need:"operator", group:"Change"}),
+    workloadLogoAction(w, "Change"),
     off ? item("Start app", `wlScale(${ns},${name},1)`, "play", {need:"operator", group:"Change"})
       : item("Restart app", `wlRestart(${ns},${name})`, "restart", {need:"operator", group:"Change"}),
     !off && item("Stop app", w.self ? `wlStopSelf(${ns},${name})` : `wlScale(${ns},${name},0)`, "stop", {need:"operator", group:"Change"}),
@@ -328,7 +340,7 @@ function workloadCard(w) {
   return `<div class="wcard card flat" data-mkey="${esc(workloadRowKey(w))}"${clusterAttr(w)}>
         <div class="between whead">
           <div class="row" style="gap:10px;min-width:0">
-            ${appAvatar(w.name, w.icon)}
+            ${workloadLogoButton(w) || appAvatar(w.name, w.icon)}
             <div class="wtitle"><div style="font-weight:680">${esc(w.name)}</div>
               <div class="dim xs">${esc(w.ns)} · ${w.managed_smb || w.managed_nfs ? esc(w.nodes.join(", ") || "unscheduled") : `<span class="nodelink"
                 onclick="moveWorkload(${jsq(w.name)},${jsq(w.ns)})">${esc(w.nodes.join(", ") || "unscheduled")}</span>`}</div></div>
@@ -419,13 +431,14 @@ function workloadTableRows(rows) {
   return rows.map(w => {
     const off = w.desired === 0;
     const key = workloadRowKey(w);
+    const logo = workloadLogoButton(w);
     const update = w.platform || w.managed_smb || w.managed_nfs || remoteRow(w) ? null : workloadUpdate(w.ns, w.name);
     const updateError = update?.images?.find(x => x.error), problem = workloadProblem(w);
     const quiet = off && !update?.unchecked && !updateError && !update?.available && !problem;
     const hardware = hardwareTags(w.hardware || (w.gpu ? ["igpu"] : []));
     return `<tr class="wl-row${off ? " wl-off" : ""}${quiet ? " wl-quiet" : ""}${problem ? ` wl-problem ${problem.tone}` : ""}" data-row-key="${esc(key)}" data-mkey="row:${esc(key)}"${clusterAttr(w)}>
-      <td class="wl-name" data-sort="${esc(w.name)}"><button type="button" class="wl-open" data-card="app|${esc(key)}" aria-label="Open details for ${esc(w.name)}"
-        onclick="openDetails('app',${jsq(key)})">${appAvatar(w.name, w.icon)}<span class="wtitle"><b>${esc(w.name)}</b> ${clusterTag(w)}</span></button>
+      <td class="wl-name" data-sort="${esc(w.name)}"><span class="wl-identity">${logo}<button type="button" class="wl-open" data-card="app|${esc(key)}" aria-label="Open details for ${esc(w.name)}"
+        onclick="openDetails('app',${jsq(key)})">${logo ? "" : appAvatar(w.name, w.icon)}<span class="wtitle"><b>${esc(w.name)}</b> ${clusterTag(w)}</span></button></span>
         <div class="wl-row-meta dim xs">${w.platform ? `${platformTag(w)} ` : ""}${w.managed_smb || w.managed_nfs ? `${UI.chip(`managed ${w.managed_nfs ? "NFS" : "SMB"}`, "info", { size: "slim" })} ` : ""}${esc(w.ns)} · ${esc(off ? "stopped" : (w.nodes || []).join(", ") || "unscheduled")}${hardware ? ` <span class="wl-hardware">${hardware}</span>` : ""}</div></td>
       <td class="wl-status" data-status data-sort="${off ? -1 : problem ? 0 : 1}"><div class="row wl-state-tags" data-card="app-status|${esc(key)}">
         ${workloadStatusWords(w, update, problem)}
@@ -659,5 +672,5 @@ window.wlScaleGo = async (ns, name, n, confirmed = false, reviewed = false) => {
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitle, imageShort, imagePullRef, imagePullNote, platformTag, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, notFollowedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
+  renderWorkloads, workloadSummary, imageLabel, imageShortLabel, imageTitle, imageShort, imagePullRef, imagePullNote, platformTag, workloadLogoAction, workloadLogoButton, workloadActions, workloadActionItems, workloadRowActions, workloadDetailActions, workloadMenuItems, workloadProblem, startsWords, startsSpan, startWaitText, startsAfterNames, startWaitsLine, startsAfterFact, startWaitChip, startsHintText, startsHintLine, startHintChip, workloadStateTags, workloadCard, workloadTable, uncheckedMark, notFollowedMark, workloadRowKey, workloadStatusWords, workloadTableRows, accessPorts, capacityPlacementHtml, capacityHosts, capacityHostTable, HOST_MEMORY, hostReasonWords, SCHEDULER_ECHO, noRoomLine, reviewAck, startProblems, VM_LAUNCHER, startCaveats, startReview
 };

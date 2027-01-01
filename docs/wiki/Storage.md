@@ -6,6 +6,26 @@ what Longhorn thinks of it.
 
 ![Volumes](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-volumes.jpg)
 
+## When a new app copy cannot connect
+
+An app can keep serving requests while its replacement cannot connect to shared
+storage. Open **Cluster → Health** and review the affected volume. Homestead
+checks the Longhorn file server during app updates and managed host and platform
+upgrades. A new transmit timeout on the host network also holds managed host
+and platform upgrades for five minutes. Check the affected host's network ports.
+
+Allow Longhorn to recover first. If the file server stays stuck, an administrator
+can review a restart. Homestead offers this only for a specific stalled failover
+on a Longhorn V1 shared volume. It needs ready hosts and at least two complete
+copies on separate hosts. A temporary host helper checks the running engine.
+
+Pause writes and verify a separate, current backup yourself. Homestead asks you
+to confirm the backup and type the volume name. It checks again before asking
+Longhorn to replace this volume's file server. Apps can briefly lose access,
+including Homestead if it uses that volume. Reconnect and select **Check again**.
+Check the original job and running app version before starting another update.
+Kubernetes may already have completed it.
+
 ## When storage fills up
 
 Usage alerts say a volume is full now; the **forecast** on the Volumes page says
@@ -21,6 +41,10 @@ nor when usage is flat, shrinking, or too irregular for a line to mean anything.
 The **Copies** column shows the current attempt's progress. Open the volume to see where the new copy is being built and when Longhorn last reported a problem. Keep the hosts online until the rebuild finishes. A new attempt can start at zero while the timer continues from when the volume first lost a copy.
 
 Homestead groups a short burst of timeout warnings and the connection closing on the same copy into one rebuild issue. Details show the original warning count when warnings were grouped. These counts cover the issues Homestead observed during the current loss of redundancy. A warning can occur before any data is copied.
+
+For a Longhorn V1 replica fault, search the Homestead application logs for `longhorn_replica_fault`. Allow up to two minutes. The entry identifies the volume, copy and host. If the engine still has the matching trace, `failed_request_ms` measures the entire failed operation. Replies during that wait show that the connection could still carry messages. They cannot rule out intermittent packet loss.
+
+The node probe samples physical disks and the default network interface once a second. Homestead keeps three minutes of counters in memory and summarizes the 20 seconds before a fault and five seconds after it. Look for a busy disk with a growing queue, periods without completed reads or writes, and changes in network error or link counters. The highest interval average includes other users of that disk. Missing readings mean the evidence was unavailable. A host move, log rotation or a probe restart can leave gaps.
 
 Repeated failures with only one complete copy raise a critical Cluster Health issue. Review the host and disk holding that copy. If a rebuild repeatedly fails reading a snapshot, preserve the source and its snapshot chain. Recover current files onto independent healthy storage or restore a verified external backup into a new volume. Verify the recovered files and any copy errors before switching workloads. A fresh file-level copy can avoid unreadable blocks belonging only to snapshot history.
 
@@ -483,6 +507,23 @@ Making room that way needs a rescue boot. MBR disks are not partitioned either
 On the system's drive a copy there shares the drive with the system's own
 Longhorn folder, so pair it with another drive or host for redundancy.
 
+One disk change runs on a host at a time. While a disk is set up, erased or
+given free space there, another disk change on that host, or starting a V2
+preparation, storage allocation or runtime maintenance there, is refused at
+once and names what is running. So is restarting, updating, promoting or
+removing that host, shutting down the cluster, upgrading Longhorn,
+Kubernetes or Harvester, and turning V2 off. A combination move waits for it
+instead. An OS rollout waits for it up to 15 minutes before it restarts that
+host, then leaves the restart to you. While a host restarts, is promoted or
+updates on its own, no disk is set up there, and none on any host while the
+cluster shuts down, Longhorn, Kubernetes or Harvester is upgraded or a V2
+clean-up runs. An OS rollout installing updates on a host does not stop a disk
+from being set up there. In a power cut, the
+[UPS rule's shutdown](Cluster-shutdown#in-a-power-cut) waits for a disk change
+at most 2 minutes. Other jobs start and stop as
+usual. V2 disks added by their stable name show on the drive
+they are on once the host's node probe has been updated with Homestead.
+
 ### Room for the system
 
 New installations use `/mnt/longhorn-os` for replica data and keep runtime
@@ -659,6 +700,10 @@ disabled while V2 volumes or block disks remain.
 Open **Settings > Hardware and storage > Longhorn > Disable V2**. First move
 V2 volumes to V1 and remove the empty V2 disk registrations. The review lists
 each host's recoverable memory and explains reservations that must stay.
+Confirming it reads every host once more, which can take a minute or two on
+slow hosts. Other jobs go on meanwhile. If a host, a V2 volume, the V2 setting
+or another job changed since the review, nothing starts, and the message says
+what to look at before you review it again.
 
 Homestead disables the engine and waits for its instance managers to stop,
 releasing their polling CPU and process memory. For hugepages, new host

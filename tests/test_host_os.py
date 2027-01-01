@@ -442,11 +442,8 @@ class PoolTests(unittest.TestCase):
     def test_a_round_reads_at_most_three_hosts_at_once(self):
         host = Slow(UBUNTU)
         self.bind(host)
-        started = time.monotonic()
         self.assertEqual(6, len(HOST_OS.tick(now=10 ** 10)))
-        took = time.monotonic() - started
-        self.assertEqual(3, host.most)
-        self.assertLess(took, 0.9, "six hosts at 0.2 s were read one after another")
+        self.assertEqual(3, host.most, "the most hosts read at the same time")
 
     def test_check_now_reads_at_most_three_hosts_at_once(self):
         host = Slow(UBUNTU)

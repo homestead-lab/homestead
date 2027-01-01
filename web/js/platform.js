@@ -79,9 +79,12 @@ function addonPolicyHtml(reason) {
 function baselineHtml(r, where = "addons", harvester = STATE.platform?.harvester) {
   // Unread is said, not taken as "nothing missing"; Harvester needs none of them (#620).
   if (r?.unread) return harvester ? "" : `<div class="baseline-note" style="margin-bottom:12px">${UI.callout("warn", "The required components could not be checked", esc(r.unread))}</div>`;
-  if (!r?.applies || !(r.missing || []).length) return "";
+  // A part that could not be read is not missing; Add-ons says so on its own row.
+  const part = where === "network" && r?.applies && (r.parts || []).find(p => p.unread);
+  const unread = part ? `<div class="baseline-note" style="margin-bottom:12px">${UI.callout("warn", "The required components could not be checked", esc(part.unread))}</div>` : "";
+  if (!r?.applies || !(r.missing || []).length) return unread;
   const missing = r.parts.filter(p => p.missing);
-  return `${UI.callout("warn", { html: `Required components are not installed` }, `<ul class="baseline-list">${missing.map(p => `<li><b>${esc(p.name)}</b> · ${esc(p.why)}</li>`).join("")}</ul>
+  return `${unread}${UI.callout("warn", { html: `Required components are not installed` }, `<ul class="baseline-list">${missing.map(p => `<li><b>${esc(p.name)}</b> · ${esc(p.why)}</li>`).join("")}</ul>
     <div class="dim xs">The ${esc(platformName({ distribution: r.distribution }))} Helm controller installs these components.
       ${where === "network" ? "Until they are installed, apps are available on the hosts' own addresses only." : ""}</div>
     ${r.install_blocked ? (where === "addons" ? "" : addonPolicyHtml(r.install_blocked)) : can("admin") ? `<div class="row" style="margin-top:8px"><button class="btn sm pri" onclick="baselineInstall()">Install components</button></div>` : '<div class="dim xs">Installation requires the admin role.</div>'}`, { className: "baseline-note", attrs: 'style="margin-bottom:12px"' })}`;
@@ -101,8 +104,9 @@ window.baselineInstall = async () => {
   open("Install required components", '<div class="empty"><span class="spin2"></span> Checking what is missing…</div>');
   const r = await api("/api/platform/baseline").catch(e => ({ error: e.message }));
   const missing = (r?.parts || []).filter(p => p.missing);
-  if (r?.error || !missing.length) {
-    $("#mbody").innerHTML = (r?.error ? UI.callout("bad", "The components could not be checked.", esc(r.error)) : UI.callout("ok", "All required components are installed.", ""))
+  const unread = r?.error || (!missing.length && (r?.parts || []).find(p => p.unread)?.unread);
+  if (unread || !missing.length) {
+    $("#mbody").innerHTML = (unread ? UI.callout("bad", "The components could not be checked.", esc(unread)) : UI.callout("ok", "All required components are installed.", ""))
       + UI.actions(UI.cancel("Close"));
     return;
   }
@@ -123,8 +127,8 @@ window.baselineInstallGo = async () => {
   try {
     const out = await api("/api/platform/baseline/install", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ parts: window.__baselineMissing || [] }) });
-    $("#bl_result").innerHTML = (out.results || []).map(row => UI.callout(row.ok ? "ok" : "bad",
-      `${esc(row.id)}: ${row.ok ? "installing" : "not installed"}`, esc(row.detail || ""))).join("") || UI.callout("ok", esc(out.detail || "Done"), "");
+    $("#bl_result").innerHTML = (out.results || []).map(row => UI.callout(row.ok ? "ok" : row.held ? "warn" : "bad",
+      `${esc(row.id)}: ${row.ok ? "installing" : row.held ? (row.unread ? "not checked" : "waiting") : "not installed"}`, esc(row.detail || ""))).join("") || UI.callout("ok", esc(out.detail || "Done"), "");
     if (go) { go.textContent = out.ok ? "Started" : "Try again"; go.disabled = out.ok; }
     toast(out.detail, out.ok ? "ok" : "bad");
     if (window.refreshOperations) refreshOperations(true);
@@ -171,10 +175,13 @@ window.addonsPaint = async () => {
     : `Only ${Object.entries(s.kvm).filter(([, on]) => on).map(([n]) => esc(n)).join(", ")} ha${Object.values(s.kvm).filter(Boolean).length === 1 ? "s" : "ve"} hardware virtualisation, so VMs run there.`;
   const row = (key, state) => {
     const a = ADDONS[key];
+    // Unread is not "not installed": no Install on a guess, but a way to read it again.
+    const unread = state.unread && !state.repairable;
     const runtime = key === "multus" && state.state;
-    const pill = runtime ? UI.chip(state.state, state.ready ? "ok" : "warn") : state.installed ? UI.chip("installed", "ok")
+    const pill = unread ? unknown : runtime ? UI.chip(state.state, state.ready ? "ok" : "warn") : state.installed ? UI.chip("installed", "ok")
       : state.installing ? UI.chip("installing", "neutral") : UI.chip("not installed", "neutral");
-    const button = state.repairable ? '<button class="btn sm pri" data-need="admin" onclick="multusRepair()">Repair configuration</button>' : state.installed || state.installing ? ""
+    const button = state.repairable ? '<button class="btn sm pri" data-need="admin" onclick="multusRepair()">Repair configuration</button>'
+      : unread ? '<button class="btn sm" onclick="addonsPaint()">Try again</button>' : state.installed || state.installing ? ""
       : s.helm_controller && s.install_blocked ? "" : s.helm_controller ? `<button class="btn sm pri" data-need="admin" onclick="addonInstall(${jsq(key)})">Install ${esc(a.name)}</button>`
       : '<span class="dim xs">Needs the Helm controller that k3s and RKE2 provide</span>';
     const diagnostic = key === "multus" && !state.ready && state.diagnostic_command
@@ -226,7 +233,7 @@ window.addonsPaint = async () => {
     <div class="row"><button class="btn sm" onclick="go('shares')">Exports</button>
       ${can("admin") && !nfs.error ? actionBar([{ label: nfs.enabled ? "Disable" : "Enable", run: `nfsSet(${!nfs.enabled})` },
         nfs.installed && { label: "Remove server", run: "nfsRemove()", danger: true }].filter(Boolean), { shown: 1, label: "NFS server" }) : ""}</div></div>`;
-  const missingManaged = (baseline?.missing || []).length || [s.longhorn, s.kubevirt, s.multus, s.kube_vip].some(part => part && !part.installed && !part.installing && !part.repairable);
+  const missingManaged = (baseline?.missing || []).length || [s.longhorn, s.kubevirt, s.multus, s.kube_vip].some(part => part && !part.installed && !part.installing && !part.repairable && !part.unread);
   const policyNote = !s.harvester && s.helm_controller && missingManaged && s.install_blocked ? addonPolicyHtml(s.install_blocked) : "";
   const clusterRows = s.harvester ? "" : `${hostConsoleRow(consoles)}${row("longhorn", s.longhorn)}${row("kubevirt", s.kubevirt)}${s.multus ? row("multus", s.multus) : ""}${s.kube_vip ? row("kube-vip", s.kube_vip) : ""}`;
   card.innerHTML = `${UI.moduleHeader(`Add-ons`, `${s.harvester ? "Optional Homestead services. Harvester already provides the storage, VM and network add-ons."

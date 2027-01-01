@@ -1,5 +1,6 @@
 """Commands for ordinary host updates. In validated mode the solver must exclude kernel packages."""
 import fnmatch
+import json
 import re
 import shlex
 
@@ -132,6 +133,39 @@ with tempfile.TemporaryDirectory() as folder:
     sys.exit(subprocess.call(["zypper", "--non-interactive", "--no-refresh", "update", "--no-force-resolution"], env=env))
 '''.replace("__LOCKS__", repr("".join(
     f"type: package\nsolvable_name: {pattern}\nmatch_type: glob\n\n" for pattern in RPM_KERNEL).encode()))
+
+
+# Use the distro's APT bindings for both selection and installation. Never fall
+# back to "upgrade" when a host lacks bindings or the solver needs other changes.
+_SECURITY = r'''import apt, apt_pkg, json, sys
+apt_pkg.config.set("Dpkg::Options::", "--force-confold")
+cache = apt.Cache()
+names = set(json.loads(sys.argv[1]))
+def allowed(package):
+    return (package.is_installed and package.is_upgradable and
+            package._pkg.selected_state != apt_pkg.SELSTATE_HOLD and
+            any(origin.trusted and origin.origin in ("Ubuntu", "Debian") and
+                origin.archive.endswith("-security") for origin in package.candidate.origins))
+for name in sorted(names):
+    package = cache[name]
+    if not allowed(package):
+        raise SystemExit("Security candidate changed for " + name)
+    package.mark_install(auto_fix=False, auto_inst=False, from_user=False)
+changes = cache.get_changes()
+if (cache.broken_count or {p.fullname for p in changes} != {cache[n].fullname for n in names}
+        or any(not p.marked_upgrade or not allowed(p) for p in changes)):
+    raise SystemExit("Other package changes require manual review.")
+if not cache.commit(allow_unauthenticated=False):
+    raise SystemExit("Security installation failed.")
+'''
+
+
+def security_command(packages):
+    if not packages or any(not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?", name)
+                           or kernel_package("apt", name) for name in packages):
+        raise ValueError("Check the security package list before installing updates.")
+    return ("DEBIAN_FRONTEND=noninteractive /usr/bin/python3 -c " + shlex.quote(_SECURITY)
+            + " " + shlex.quote(json.dumps(sorted(set(packages)))))
 
 
 def upgrade_command(manager, *, validated):

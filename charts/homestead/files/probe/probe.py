@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read host sensors, devices and disk counters and serve them as JSON."""
 import json, os, platform, re, socket, stat, threading, time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from homestead_http import BoundedHTTPServer, LimitedHandler
 import sys as _sys
@@ -37,6 +38,29 @@ def _read(p):
             return f.read().strip()
     except Exception:
         return None
+
+def hp_power():
+    base = os.path.join(SYS, "class/firmware-attributes/hp-bioscfg")
+    rows = {}
+    switches = ("PCI Express Power Management", "Runtime Power Management",
+                "Extended Idle Power States", "SATA Power Management", "Turbo-boost",
+                "Fast Boot", "S5 Maximum Power Savings", "Hyperthreading",
+                "Virtualization Technology (VTx)", "Virtualization Technology for Directed I!O (VTd)")
+    options = {**dict.fromkeys(switches, ("Disable;Enable", "Enable;Disable")),
+               "After Power Loss": ("Power Off;Power On;Previous State",),
+               "Wake On LAN": ("Disabled;Boot to Network;Boot to Hard Drive;Boot to Normal Boot Order",),
+               "Startup Delay (sec.)": (";".join(str(seconds) for seconds in range(0, 61, 5)),)}
+    for name, allowed in options.items():
+        attr = os.path.join(base, "attributes", name)
+        value = _read(attr + "/current_value")
+        choices = _read(attr + "/possible_values") if value else None
+        if choices in allowed and value in choices.split(";") and _read(attr + "/type") == "enumeration":
+            rows[name] = value
+    if not rows:
+        return None
+    editable = all(_read(base + "/authentication/" + name + "/is_enabled") == "0" for name in ("Setup Password", "SPM"))
+    return {"settings": rows, "editable": editable}
+
 
 def thermal():
     out = []
@@ -291,6 +315,55 @@ def physical_disk(device, depth=0):
         return name
     return ""
 
+# mountinfo writes a space, tab, newline and backslash in a path as a backslash
+# and three octal digits (\040, \011, \012, \134).
+_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+def _unescaped(path):
+    return _ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), path)
+
+
+def _whole_disk(name):
+    """sda for sda4, nvme0n1 for nvme0n1p3: a partition's disk, from sysfs."""
+    if os.path.exists(os.path.join(SYS, "class/block", name, "partition")):
+        return os.path.basename(os.path.dirname(os.path.realpath(os.path.join(SYS, "class/block", name))))
+    return name
+
+
+LINKS_LISTED = 512      # entries read in each /dev/disk folder
+
+
+def disk_links():
+    """{stable name: the disk it is on}: the /dev/disk/by-id and by-partuuid
+    links, and the device-mapper names (LVM volumes), that lead to a disk or
+    one of its partitions. Longhorn's V2 engine is given a disk by such a
+    name, so Homestead can tell which drive a V2 disk is on."""
+    out = {}
+    for folder in ("disk/by-id", "disk/by-partuuid"):
+        entries = _listdir(os.path.join(DEV, folder))
+        if len(entries) > LINKS_LISTED:
+            out[f"/dev/{folder}/"] = ""     # not all listed: a name missing here may still be there
+        for entry in entries[:LINKS_LISTED]:
+            try:
+                target = os.path.basename(os.readlink(os.path.join(DEV, folder, entry)))
+            except OSError:
+                continue
+            # dm-name-*, dm-uuid-* and a multipath disk's wwn-* lead to a
+            # stacked device (dm-N, mdN): follow it down to the drive.
+            disk = physical_disk(target) if target.startswith(("dm-", "md")) else _whole_disk(target)
+            if disk:
+                out[f"/dev/{folder}/{entry}"] = disk
+    for name in _listdir(os.path.join(SYS, "class/block")):
+        if not name.startswith("dm-"):
+            continue
+        mapper = (_read(os.path.join(SYS, "class/block", name, "dm/name")) or "").strip()
+        disk = physical_disk(name)
+        if mapper and disk:
+            out[f"/dev/mapper/{mapper}"] = disk
+    return out
+
+
 def mounts():
     """Which disk each host filesystem lives on, from PID 1's mount table:
     lets Homestead tell which physical disk a Longhorn disk folder is on,
@@ -325,7 +398,7 @@ def mounts():
         if not disk or key in seen or mountpoint.startswith(("/var/lib/kubelet/pods", "/run/", "/proc", "/sys")):
             continue
         seen.add(key)
-        out.append({"disk": disk, "device": after[-1], "mountpoint": mountpoint.replace("\040", " "),
+        out.append({"disk": disk, "device": after[-1], "mountpoint": _unescaped(mountpoint),
                     "fstype": fstype, "source": source})
         if len(out) >= 200:
             break
@@ -420,6 +493,12 @@ def port_facts(path, kind):
            "driver": os.path.basename(driver) if driver else "",
            "counters": {key: _int(_read(f"{path}/statistics/{key}")) for key in PORT_COUNTERS}}
     row["counters"]["carrier_changes"] = _int(_read(f"{path}/carrier_changes"))
+    # NETDEV WATCHDOG increments a per-queue counter even when tx_errors stays zero.
+    if kind == "nic":
+        stalls = [_int(_read(f"{path}/queues/{queue}/tx_timeout"))
+                  for queue in _listdir(f"{path}/queues") if queue.startswith("tx-")]
+        if stalls and all(n is not None and n >= 0 for n in stalls):
+            row["counters"]["tx_timeouts"] = sum(stalls)
     if kind == "bond":
         bonding = f"{path}/bonding"
         partner = _read(f"{bonding}/ad_partner_mac")
@@ -604,6 +683,58 @@ def cpu_model():
     return ""
 
 
+# Keep one second counters between normal 15 s polls. No device opens, test
+# writes, log scraping or external requests. Only ship physical disks already
+# recognised by disk_activity. A stalled probe must not delay HTTP requests.
+_io_samples = deque(maxlen=24)
+_io_lock = threading.Lock()
+_io_names = ()
+
+
+def _io_sample(names):
+    disks = {}
+    for line in (_read(f"{PROC}/diskstats") or "").splitlines():
+        fields = line.split()
+        if len(fields) < 14 or fields[2] not in names:
+            continue
+        try:
+            # Completed reads, read ms, completed writes, write ms,
+            # in flight, busy ms. Keep cumulative values for reset detection.
+            disks[fields[2]] = [int(fields[i]) for i in (3, 6, 7, 10, 11, 12)]
+        except ValueError:
+            continue
+    nic = default_interface()
+    network = {}
+    if nic and re.fullmatch(r"[\w.-]+", nic) and nic not in (".", ".."):
+        base = f"{SYS}/class/net/{nic}"
+        for field in ("carrier_changes", "statistics/rx_missed_errors", "statistics/rx_errors", "statistics/tx_errors"):
+            value = _read(f"{base}/{field}")
+            if value and value.isdecimal():
+                network[field.split("/")[-1]] = int(value)
+    return [round(time.time(), 3), disks, nic, network]
+
+
+def _sample_io():
+    while True:
+        time.sleep(1)
+        try:
+            names = _io_names
+            if names:
+                sample = _io_sample(names)
+                with _io_lock:
+                    _io_samples.append(sample)
+        except Exception:
+            # Optional diagnostics. Hotplug or a missing counter leaves a gap.
+            continue
+
+
+def _recent_io(disks):
+    global _io_names
+    _io_names = tuple(row["name"] for row in disks[:32])
+    with _io_lock:
+        return list(_io_samples)
+
+
 def payload(caller=""):
     t, hw = thermal(), hwmon()
     allt = [x["celsius"] for x in t] + [x["celsius"] for x in hw]
@@ -617,16 +748,18 @@ def payload(caller=""):
     if pkg is None:
         pkg = next((x["celsius"] for x in t
                     if "x86_pkg" in (x["name"] or "").lower()), None)
+    disks = disk_activity(caller)
     return {"node": os.environ.get("NODE_NAME", socket.gethostname()),
             "cpu_c": pkg if pkg is not None else (max(allt) if allt else None),
             "max_c": max(allt) if allt else None,
             "max_source": hottest,
             "cpu_model": cpu_model(),
-            "thermal": t, "hwmon": hw,
+            "thermal": t, "hwmon": hw, "hp_power": hp_power(),
             "sensors": len(t) + len(hw),
             "devices": devices(),
-            "disks": disk_activity(caller),
+            "disks": disks, "storage_io": _recent_io(disks),
             "mounts": mounts(),
+            "disk_links": disk_links(),
             "uptime_s": uptime(),
             # Hardware virtualisation, which KubeVirt runs VMs with; without
             # it KubeVirt can only emulate, many times slower.
@@ -658,4 +791,5 @@ if __name__ == "__main__":
     import signal
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     _DOG[0] = WATCHDOG.start(os.environ.get("NODE_NAME", socket.gethostname()))
+    threading.Thread(target=_sample_io, daemon=True, name="storage-io").start()
     BoundedHTTPServer(("0.0.0.0", 9099), H, max_connections=8).serve_forever()

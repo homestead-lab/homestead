@@ -9,11 +9,14 @@ import time
 
 import homestead_kube as KUBE
 import homestead_operations as OPS
+import homestead_read_deadline as DEADLINE
 import homestead_storage_guard as STORAGE_GUARD
 
 API = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system"
 kget = ksend = None
 TIMEOUT = 3600
+TIMEOUT_MESSAGE = ("The cleanup is still pending after one hour. Longhorn may continue. "
+                   "Check how the snapshot depends on the current data, then choose Resume job to follow it again.")
 QUEUE_ANNOTATION = "homestead.io/snapshot-cleanup-queue"
 
 
@@ -37,6 +40,19 @@ def source(snapshot):
         return "unknown"
     # Longhorn labels a recurring job's snapshot RecurringJob: <job>.
     return "scheduled" if any(key == "RecurringJob" or "recurring-job" in key for key in labels) else "user"
+
+
+def origin(snapshot):
+    """Display hints only. Do not infer ownership from a generated name or expose arbitrary labels."""
+    kind = source(snapshot)
+    status = snapshot.get("status") or {}
+    labels = status.get("labels") or (snapshot.get("spec") or {}).get("labels") or {}
+    annotations = (snapshot.get("metadata") or {}).get("annotations") or {}
+    job = labels.get("RecurringJob") if kind == "scheduled" else None
+    if not isinstance(job, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", job):
+        job = ""
+    return {"source": kind, "schedule": job,
+            "restart_preparation": bool(kind == "user" and annotations.get("homestead.io/restart-preparation"))}
 
 
 def progress(volume):
@@ -136,7 +152,9 @@ def plan(volume, name):
     if purge and str(purge.get("value")).lower() == "true":
         blockers.append("Longhorn snapshot purge is off. Turn it on in Longhorn before asking for cleanup.")
     return {"volume": volume, "name": name, "uid": snap["metadata"].get("uid", ""),
-            "volume_uid": vol["metadata"].get("uid", ""), "source": source(snap),
+            "volume_uid": vol["metadata"].get("uid", ""), **origin(snap),
+            "dependent_count": len(set(status["children"]) - {"volume-head"})
+            if isinstance(status.get("children"), dict) else None,
             "created": status.get("creationTime", ""),
             "head_parent": "volume-head" in (status.get("children") or {}),
             "deleting": bool(snap["metadata"].get("deletionTimestamp")),
@@ -161,7 +179,7 @@ def start(cfg, ops):
 def resolve(item):
     ref = item["ref"]
     if time.time() - ref["since"] > TIMEOUT:
-        return "failed", item.get("progress", 0), "The cleanup is still pending after one hour. Longhorn may continue. Check how the snapshot depends on the current data, then choose Resume job to follow it again."
+        return "failed", item.get("progress", 0), TIMEOUT_MESSAGE
     volume = KUBE.get_optional(f"{API}/volumes/{ref['volume']}", read=kget)
     if not volume or volume["metadata"].get("uid") != ref["volume_uid"]:
         return "failed", 0, "The volume was removed or changed, so nothing more was done"
@@ -206,6 +224,59 @@ def resolve(item):
     if st.get("error"):
         return "running", 15, "Longhorn is waiting: " + str(st["error"])
     return "running", 15, "Waiting for Longhorn to attach, merge and clean up. Nothing is force-detached, and no finalizer is removed."
+
+
+def _completed_later(ref):
+    """Observe only. A resumed request could issue DELETE again, so never use the resolver here."""
+    missing = object()
+    if KUBE.get_optional(f"{API}/snapshots/{ref['name']}", missing=missing, read=kget) is not missing:
+        return False
+    listing = KUBE.items(f"{API}/engines", read=kget)
+    engines = [e for e in listing if e["spec"]["volumeName"] == ref["volume"]]
+    if not engines or not any(e["spec"].get("active") and e["status"].get("currentState") == "running"
+                              for e in engines):
+        return False
+    for engine in engines:
+        status = engine["status"]
+        snaps = status.get("snapshots")
+        if not isinstance(snaps, dict) or "volume-head" not in snaps or ref["name"] in snaps:
+            return False
+        if any(p.get("isPurging") or p.get("error") for p in (status.get("purgeStatus") or {}).values()):
+            return False
+    volume = kget(f"{API}/volumes/{ref['volume']}")
+    return (volume["metadata"]["uid"] == ref["volume_uid"] and not volume["metadata"].get("deletionTimestamp")
+            and volume["status"].get("state") == "attached")
+
+
+def reconcile_timeouts():
+    """Recheck only timed-out monitors, including those left by earlier releases."""
+    pending = [job for job in OPS.stored() if job.get("kind") == "snapshot-delete"
+               and job.get("status") == "failed" and job.get("message") == TIMEOUT_MESSAGE
+               and job.get("ref", {}).get("phase") == "monitor"]
+    if not pending:
+        return
+    # Rotate through outstanding jobs without letting a missing resource or
+    # slow API block the rest. Never hold the shared job lock over a cluster read.
+    start = int(time.time() // 60) % len(pending)
+    DEADLINE.begin(5)
+    try:
+        for job in (pending[start:] + pending[:start])[:3]:
+            ref = job["ref"]
+            if not all(ref.get(k) for k in ("uid", "name", "volume", "volume_uid")):
+                continue
+            try:
+                if not _completed_later(ref):
+                    continue
+            except (OSError, KeyError, TypeError, ValueError):
+                continue
+            with OPS.transaction() as txn:
+                current = next((i for i in txn.items if i["id"] == job["id"]), None)
+                if current == job:
+                    current["finished_at"] = ""
+                    OPS._finish(current, "succeeded", 100, "Longhorn finished removing the snapshot after the initial wait.")
+                    txn.save()
+    finally:
+        DEADLINE.end()
 
 
 def resumable(item):

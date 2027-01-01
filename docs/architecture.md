@@ -149,7 +149,10 @@ loop acts. Among them:
 - hardware, auto-updates and OS updates
   (`homestead_cluster_server._hardware_loop`,
   `homestead_cluster_server._autoupdate_loop`,
-  `homestead_cluster_server._os_updates_loop`)
+  `homestead_cluster_server._os_updates_loop`). The hardware loop is what keeps
+  hosts' automatic hardware labels up to date
+  (`homestead_nodes.reconcile_hardware`); the host list any page or preview
+  may read (`homestead_nodes.get_nodes`) never writes
 - most of the storage loops in `homestead_storage_server`
 - the page snapshot, which reads the cluster once for the main pages
   (`homestead_page_snapshot`)

@@ -33,13 +33,15 @@ window.homesteadChannelSave = async channel => {
   finally { HOMESTEAD_CHANNEL_SAVING = false; homesteadUpdateRepaint(); }
 };
 
+const imageCheckUnavailable = part => part.images?.some(image => image.error);
+
 function homesteadUpdates() {
   const report = STATE.data.imageUpdates;
   const parts = HomesteadUpdateState.homesteadWorkloads(report);
   const self = parts.find(w => w.homestead === "self");
   const release = (self?.images || []).find(i => i.available && i.candidate_tag)?.candidate_tag || "";
   return { report, parts, self, release, waiting: parts.filter(w => w.available),
-    failed: parts.filter(w => (w.images || []).some(i => i.error)) };
+    failed: parts.filter(imageCheckUnavailable) };
 }
 
 function paintHomesteadNotice() {
@@ -58,14 +60,13 @@ function paintHomesteadNotice() {
   homesteadUpdateCardPaint();
 }
 
-/* The bell: one count of what wants attention, and a line for each kind -
-   Homestead's own update, container updates, and image checks that failed,
-   which are counted apart so one unreachable registry is not an update. */
+/* The bell reports available updates and failed jobs. Registry lookup
+   warnings stay in Image updates, even when other apps have updates. */
 function paintBell() {
   const bell = $("#bell");
   if (!bell) return;
   const { waiting, release } = homesteadUpdates();
-  const images = window.BELL?.images || 0, errors = window.BELL?.errors || 0;
+  const images = window.BELL?.images || 0;
   const row = (run, iconName, text, cls = "") => `<button class="${cls}" onclick="closeNotifications();${run}">${icon(iconName)}${esc(text)}</button>`;
   // Background jobs: running ones at the top, with their progress; a failed
   // one stays under Needs you until it is dismissed.
@@ -112,17 +113,15 @@ function paintBell() {
     cluster ? row("openOperation('/settings?tab=updates#settingsComponents')", "update", offer.title) : "",
     waiting.length ? row("homesteadUpdateDialog()", "update", release ? `Homestead ${release} is available` : plural(waiting.length, "Homestead helper update")) : "",
     images ? row("imageUpdateCenter()", "box", plural(images, "container update")) : "",
-    errors ? row("imageUpdateCenter()", "alert", `${plural(errors, "image check")} failed`, "danger") : "",
     ...failedJobs.slice(0, 3).map(op => row(`openJob(${jsq(op.id || "")})`, "alert", `${op.title} failed`, "danger")),
   ].filter(Boolean);
   const count = waitingAgents + alertCount + images + (waiting.length ? 1 : 0) + failedJobs.length + paused.length + (cluster ? 1 : 0) + (securityLabel ? 1 : 0);
   const words = [cluster ? offer.title : "", securityLabel, waitingAgents ? plural(waitingAgents, "AI agent request") : "", alertCount ? plural(alertCount,"active alert") : "", active.length ? `${plural(active.length, "job")} running` : "", waiting.length ? (release ? `Homestead ${release}` : "Homestead helpers") : "", images ? plural(images, "container update") : "",
-    paused.length ? "Upgrade paused" : "", errors ? `${plural(errors, "failed check")}` : "", failedJobs.length ? plural(failedJobs.length, "failed job") : "", alertsUnread ? "alerts not read" : ""].filter(Boolean).join(", ") || "Nothing needs attention";
-  const badge = $("#bellCount"), dot = $("#bellErrors"), summary = bell.querySelector("summary");
+    paused.length ? "Upgrade paused" : "", failedJobs.length ? plural(failedJobs.length, "failed job") : "", alertsUnread ? "alerts not read" : ""].filter(Boolean).join(", ") || "Nothing needs attention";
+  const badge = $("#bellCount"), summary = bell.querySelector("summary");
   if (badge) { badge.textContent = count; badge.classList.toggle("hidden", !count); }
-  if (dot) { dot.textContent = errors; dot.classList.toggle("hidden", !errors); }
   if (summary) { summary.setAttribute("data-tip", words); summary.setAttribute("aria-label", `Notifications: ${words}`); }
-  bell.classList.toggle("has-news", count > 0 || errors > 0 || !!alertsUnread);
+  bell.classList.toggle("has-news", count > 0 || !!alertsUnread);
   bell.classList.toggle("running", active.length > 0);
   const html = (active.length ? `<div class="bell-head">Running now</div>${active.slice(0, 4).map(jobRow).join("")}` : "")
     + (rows.length ? `<div class="bell-head">Needs attention</div>${rows.join("")}` : active.length ? "" : '<div class="bell-empty">Nothing needs attention</div>')
@@ -193,6 +192,7 @@ function fleetUpdateRows() {
     const state = !row ? UI.chip("checking…", "neutral")
       : row.error ? UI.chip("not answering", "bad", { tip: row.error })
       : waiting.length ? UI.chip(release ? `${m.version || "?"} → ${release}` : `${waiting.length} helper update${waiting.length === 1 ? "" : "s"}`, "warn")
+      : row.parts?.some(imageCheckUnavailable) ? UI.chip("Check unavailable", "warn")
       : UI.chip("up to date", "ok");
     return clusterUpdateRow({ name: m.name, state, pick: `fleetUpdatePick(${jsq(m.id)}, this.checked)`,
       picked: FLEET_UPDATES.picked.has(m.id), pickable: waiting.length > 0,
@@ -238,11 +238,11 @@ function homesteadUpdateBody(inCard = false) {
   const channel = (STATE.data.appSettings?.updates?.channel || report.channel || "prod") === "dev" ? "Dev" : "Prod";
   const localState = waiting.length
     ? UI.chip(release ? `${HOMESTEAD_VERSION} → ${release}` : `${waiting.length} helper update${waiting.length === 1 ? "" : "s"}`, "warn")
-    : failed.length ? UI.chip("check failed", "bad") : UI.chip("up to date", "ok");
-  const changing = parts.filter(w => w.available || (w.images || []).some(i => i.error));
+    : failed.length ? UI.chip("Check unavailable", "warn") : UI.chip("up to date", "ok");
+  const changing = parts.filter(w => w.available || imageCheckUnavailable(w));
   const detail = changing.length > (release ? 1 : 0) ? `<span class="hs-cluster-parts">${changing.map(w => {
     const failure = (w.images || []).find(i => i.error)?.error;
-    return `<span class="dim xs">${esc(HOMESTEAD_PARTS[w.homestead] || w.name)} · ${esc(failure ? "check failed" : updateVersions(w) || "update available")}</span>`;
+    return `<span class="dim xs">${esc(HOMESTEAD_PARTS[w.homestead] || w.name)} · ${esc(failure ? "check unavailable" : updateVersions(w) || "update available")}</span>`;
   }).join("")}</span>` : "";
   const picking = linked.length > 0;
   const rows = clusterUpdateRow({ name: me?.name || "This Homestead", self: picking, state: localState, detail,
@@ -319,9 +319,13 @@ window.homesteadUpdateCheck = async button => {
   // Homestead's own parts only: checking every app's registry is Containers' job.
   const report = await loadImageUpdates(true, true, "homestead");
   if (report) {
-    const { release, waiting } = homesteadUpdates();
-    toast(release ? `Homestead ${release} is available` : waiting.length ? "A Homestead helper has an update" : "Homestead is up to date", "ok");
-  } else if (button) { button.disabled = false; button.innerHTML = `${icon("refresh")}Check now`; }
+    const { release, waiting, failed } = homesteadUpdates();
+    if (!waiting.length && failed.length) toast("Some Homestead images could not be checked. Try again later.", "warn");
+    else toast(release ? `Homestead ${release} is available` : waiting.length ? "A Homestead helper has an update" : "Homestead is up to date", "ok");
+  } else {
+    toast("Could not check for Homestead updates. Try again later.", "warn");
+    if (button) { button.disabled = false; button.innerHTML = `${icon("refresh")}Check now`; }
+  }
   if (linkedMembers().length) await fleetUpdatesLoad(true);
   homesteadUpdateRepaint();
 };

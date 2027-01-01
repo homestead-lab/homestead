@@ -240,6 +240,116 @@ class ReviewTests(Choosing):
 
 
 class WaitTests(Choosing):
+    def monitoring(self):
+        ROLLOUT.start("asked", restart="never")
+        self.soak()
+        self.enterContext(mock.patch.object(time, "time", return_value=T + 180))
+        self.health = self.enterContext(mock.patch.object(CANARY, "checks", return_value=""))
+        self.log = self.enterContext(mock.patch.object(CANARY, "_log", return_value=[]))
+        self.active = self.enterContext(mock.patch.object(CANARY, "_active", return_value=[]))
+        job = ROLLOUT.OPS.stored()[0]
+        job["status"], _, _ = ROLLOUT.job_status(job)
+        ROLLOUT.OPS._write([job])
+        monitor = ROLLOUT.OPS._public(job)["os_monitoring"]
+        self.assertEqual(("node-c", "node-b", "never", T + 24 * HOUR),
+                         tuple(monitor[k] for k in ("first", "next", "restart", "until")))
+        self.assertEqual(monitor, ROLLOUT.report()["rollout"]["os_monitoring"])
+        return dict(id=monitor["id"], token=monitor["token"], confirm=True)
+
+    def test_skip_current_wait_only_after_confirmation_and_fresh_leader_checks(self):
+        body = self.monitoring()
+        role, post = ROLLOUT.ROUTES["POST", "/api/os-updates/skip-wait"]
+        self.assertEqual("admin", role)
+        for wrong in (dict(confirm=1), dict(token="old"), dict(id="another")):
+            with self.assertRaises(ValueError):
+                post(types.SimpleNamespace(body=body | wrong))
+        self.assertTrue(post(types.SimpleNamespace(body=body))["ok"])
+        with self.assertRaises(ValueError):
+            ROLLOUT.skip_wait(body)
+        self.assertNotIn("os_monitoring", ROLLOUT.report()["rollout"])
+        # A new leader reads the request from disk and continues the existing run.
+        self.bind()
+        ROLLOUT.tick(now=T + 200)
+        run = ROLLOUT._load()["rollout"]
+        self.assertEqual(2, self.health.call_count)
+        self.assertTrue(run["canary_passed"])
+        self.assertEqual(T + 200, run["wait_skipped_at"])
+        self.assertEqual(body["id"], run["id"])
+        self.assertEqual(24, ROLLOUT.settings()["soak_h"])
+        self.assertIn("skipped", run["results"][0]["note"])
+        job = ROLLOUT.OPS.stored()[0]
+        ROLLOUT.job_status(job)
+        self.assertNotIn("os_monitoring", job)
+
+    def test_skip_never_bypasses_repairs_pending_alerts_or_an_unhealthy_host(self):
+        body = self.monitoring()
+        self.health.return_value = "node-c is not Ready"
+        with self.assertRaisesRegex(ValueError, "not Ready"):
+            ROLLOUT.skip_wait(body)
+        self.health.return_value = ""
+        self.active.return_value = [dict(severity="critical", since=T+70, title="disk issue")]
+        with self.assertRaisesRegex(ValueError, "disk issue"):
+            ROLLOUT.skip_wait(body)
+        key = CANARY.VOLUME + "library"
+        self.log.return_value = [dict(id=1, at=T+60, phase="raised", key=key, severity="degraded")]
+        self.active.return_value = [dict(key=key)]
+        with self.assertRaisesRegex(ValueError, "repairing library"):
+            ROLLOUT.skip_wait(body)
+        self.assertNotIn("skip_request", ROLLOUT._load()["rollout"])
+
+    def test_alert_after_confirmation_stops_the_run_before_the_next_host(self):
+        ROLLOUT.skip_wait(self.monitoring())
+        self.log.return_value = [dict(id=1, at=T+190, phase="raised", severity="critical", title="disk fault")]
+        ROLLOUT.tick(now=T+200)
+        run = ROLLOUT._load()["rollout"]
+        self.assertEqual(("stopped", 1), (run["status"], run["index"]))
+        self.assertIn("disk fault", run["message"])
+
+    def test_skip_lapses_during_leader_loss_and_does_not_replay(self):
+        body = self.monitoring()
+        ROLLOUT.skip_wait(body)
+        ROLLOUT.tick(now=T + 310)
+        self.assertEqual("canary", ROLLOUT._load()["rollout"]["phase"])
+        with self.assertRaises(ValueError):
+            ROLLOUT.skip_wait(body)
+
+    def test_pending_condition_after_confirmation_keeps_the_existing_timer(self):
+        body = self.monitoring()
+        ROLLOUT.skip_wait(body)
+        self.active.return_value = [dict(severity="critical", since=T+185, title="disk issue")]
+        ROLLOUT.tick(now=T + 200)
+        run = ROLLOUT._load()["rollout"]
+        self.assertIn("disk issue", run["message"])
+        self.assertNotIn("skip_request", run)
+        self.active.return_value = []
+        ROLLOUT.tick(now=T + 220)
+        self.assertEqual("canary", ROLLOUT._load()["rollout"]["phase"])
+        self.assertEqual(T + 24 * HOUR, ROLLOUT.report()["rollout"]["os_monitoring"]["until"])
+
+    def test_skip_refuses_a_cancelled_job_or_changed_restart_permission(self):
+        body = self.monitoring()
+        job = ROLLOUT.OPS.stored()[0]
+        ROLLOUT.OPS._write([dict(job, status="cancelled")])
+        with self.assertRaisesRegex(ValueError, "no longer active"):
+            ROLLOUT.skip_wait(body)
+        ROLLOUT.OPS._write([job])
+        state = ROLLOUT._load()
+        state["rollout"]["restart"] = "when-needed"
+        ROLLOUT._save(state)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            ROLLOUT.skip_wait(body)
+        self.assertNotIn("skip_request", ROLLOUT._load()["rollout"])
+
+    def test_skip_refuses_an_ended_wait_or_a_concurrent_stop(self):
+        body = self.monitoring()
+        with mock.patch.object(time, "time", return_value=T + 24 * HOUR):
+            with self.assertRaises(ValueError):
+                ROLLOUT.skip_wait(body)
+        self.health.side_effect = lambda *a, **kw: ROLLOUT.stop() and ""
+        with self.assertRaises(ValueError):
+            ROLLOUT.skip_wait(body)
+        self.assertNotIn("skip_request", ROLLOUT._load()["rollout"])
+
     def soak(self, rollout_id=None):
         for _ in range(12):
             ROLLOUT.tick(now=T)

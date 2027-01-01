@@ -22,6 +22,19 @@ function page() {
   return c;
 }
 
+test("SMB root lock actions appear only for the reviewed safe session", () => {
+  const c = page(), lock = {id:"opaque", share:"media", device:"<laptop> (192.0.2.93)", since:1};
+  const unsafe = c.shareLockPanel({checked:42, locks:[lock]});
+  assert.match(unsafe, /Close open files/);
+  assert.doesNotMatch(unsafe, /Restore access|<laptop>/);
+  const safe = c.shareLockPanel({checked:42, locks:[{...lock,safe:true}]});
+  assert.match(safe, /Restore access/);
+  assert.match(safe, /opaque/);
+  assert.match(safe, /&lt;laptop&gt;/);
+  assert.doesNotMatch(c.shareLockPanel({warning:"unavailable"}), /No exclusive folder locks/);
+  assert.match(c.shareLockPanel({unavailable:"request failed"}), /Could not check/);
+});
+
 test("the summary says how many shares are served and where Windows finds them", () => {
   const c = page(), { shares, samba, nfs } = c.STATE.data;
   assert.match(c.sharesSummary(shares, samba, nfs), /^<span class="sum-wide"><b>2 shares, all served\.<\/b> Windows reaches them at \\\\192\.0\.2\.245\.<\/span>/);

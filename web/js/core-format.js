@@ -47,9 +47,11 @@ function displayClock(at, seconds = false, zone = "") {
   return at.toLocaleTimeString("en-US", {hour:"2-digit", minute:"2-digit", ...(seconds ? {second:"2-digit"} : {}),
     hourCycle:timePreferences().clock === "12" ? "h12" : "h23", ...(zone ? {timeZone:zone} : {})});
 }
-const fmtAt = (v, { weekday = false, zone = "" } = {}) => {
+const fmtAt = (v, { weekday = false, zone = "", compact = false } = {}) => {
   const at = asDate(v);
   if (!at) return "";
+  // A narrow local file column shows the year instead of the clock for older entries.
+  if (compact && !zone && at.getFullYear() !== new Date().getFullYear()) return at.toLocaleDateString("sv-SE");
   if (zone) try { return displayDay(at, {weekday, zone}) + ", " + displayClock(at, false, zone); }
   catch { /* Unknown zone. Fall back to the browser's time for both parts. */ }
   return displayDay(at, {weekday}) + ", " + displayClock(at);

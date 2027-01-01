@@ -52,7 +52,7 @@ SCOPES = {
     "storage:manage": ("operator", "Create and resize volumes, snapshot and back them up (MCP); deleting, "
                                    "reverting or restoring waits for a person"),
     "network:manage": ("operator", "Expose apps and keep the IP address plan (MCP)"),
-    "cluster:manage": ("admin", "Namespaces and raw Kubernetes objects (MCP); every change waits for an admin to approve it"),
+    "cluster:manage": ("admin", "Manage namespaces, Kubernetes resources and reviewed host restarts (MCP). Unattended keys can act immediately."),
 }
 # A scope brings the ones it builds on: managing an area includes
 # controlling it, and every scope includes reading. Applied when a key is

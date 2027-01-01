@@ -111,6 +111,38 @@ def _degraded_since(status):
         return None
 
 
+def _snapshot_space(engines):
+    """Allocated bytes per copy. The engine includes its head as a special
+    snapshot. Removed layers can still supply live blocks until merged."""
+    found = {}
+    for engine in engines:
+        name = (engine.get("spec") or {}).get("volumeName")
+        status = engine.get("status") or {}
+        if not name or status.get("currentState") != "running" or (engine.get("metadata") or {}).get("deletionTimestamp"):
+            continue
+        if name in found:
+            found[name] = None  # two live engines during a move
+            continue
+        found[name] = None
+        rows = status.get("snapshots")
+        if status.get("snapshotsError") or not isinstance(rows, dict) or not isinstance(rows.get("volume-head"), dict):
+            continue
+        try:
+            sizes = {key: int(row["size"]) for key, row in rows.items() if isinstance(row, dict)}
+        except (TypeError, KeyError, ValueError, OverflowError):
+            continue
+        if len(sizes) != len(rows) or min(sizes.values()) < 0:
+            continue
+        head = sizes.pop("volume-head")
+        found[name] = {"head": head, "snapshots": sum(sizes.values()),
+                       "restart": sum(n for k, n in sizes.items() if re.fullmatch(r"restart-[0-9a-f]{24}", str(k))),
+                       "scheduled": sum(n for k, n in sizes.items() if isinstance(rows[k].get("labels"), dict)
+                                        and rows[k]["labels"].get("RecurringJob")),
+                       "system": sum(n for k, n in sizes.items() if rows[k].get("usercreated") is False),
+                       "merging": sum(n for k, n in sizes.items() if rows[k].get("removed") is True)}
+    return found
+
+
 def _engine_progress(engines):
     """Rebuilds and restores in flight, per volume, from Longhorn's engines.
 
@@ -512,6 +544,7 @@ def volume_copies(faulted=(), recovery=None, *, volumes=(), engines=()):
                    and not spec.get("evictionRequested") and not r.get("metadata", {}).get("deletionTimestamp"))
         out.setdefault(spec["volumeName"], []).append({
             "node": spec.get("nodeID", ""), "path": path, "disk": label, "os": os_disk,
+            "disk_id": spec.get("diskID") or "",
             "healthy": whole and (running or detached),
             "detached": detached,
             "whole": whole,
@@ -567,6 +600,7 @@ def get_volumes(pods=None):
     except Exception:
         progress = {}
     # Share the same engine inventory between copy health and rebuild progress.
+    snapshot_space = _snapshot_space(engines)
     try:
         copies = volume_copies(faulted, recovery, volumes=vols, engines=engines)
     except Exception:
@@ -690,6 +724,7 @@ def get_volumes(pods=None):
                              and whole < int(sp.get("numberOfReplicas") or 0) else None),
             "engine": str(sp.get("dataEngine") or "v1").lower(),
             "actual_gb": round(int(st.get("actualSize", 0) or 0) / 1024**3, 2),
+            "space_bytes": snapshot_space.get(v["metadata"]["name"]),
             "filesystem": filesystem,
             "last_filesystem": last_filesystem,
             "used_pct": (filesystem or {}).get("used_pct"),
@@ -731,6 +766,10 @@ def get_storage(vols=None):
         lhnodes = kget("/apis/longhorn.io/v1beta2/nodes").get("items", [])
     except Exception:
         lhnodes = []
+    try:
+        minimum, _, window = LHCAP.RECOVERY_SPACE.policy(kget(LHCAP.RECOVERY_SPACE.SETTING)) if lhnodes else (None, None, None)
+    except Exception:
+        minimum, window = None, None
     cap = avail = 0
     disks = []
     for n in lhnodes:
@@ -739,7 +778,12 @@ def get_storage(vols=None):
             a = d.get("storageAvailable") or 0
             cap += c
             avail += a
-            disks.append({"node": n["metadata"]["name"],
+            ds = ((n.get("spec") or {}).get("disks") or {}).get(did) or {}
+            disks.append({"node": n["metadata"]["name"], "disk_id": d.get("diskUUID") or "",
+                          "path": (ds.get("path") or did).rstrip("/"),
+                          "capacity_bytes": d.get("storageMaximum"), "free_bytes": d.get("storageAvailable"),
+                          "pressure": any(x.get("type") == "Schedulable" and x.get("status") == "False"
+                                          and x.get("reason") == "DiskPressure" for x in d.get("conditions") or []),
                           "cap_gb": round(c / 1024**3, 1),
                           "avail_gb": round(a / 1024**3, 1),
                           "sched_gb": round((d.get("storageScheduled") or 0) / 1024**3, 1)})
@@ -771,6 +815,8 @@ def get_storage(vols=None):
                     for v in vols if v.get("health_reason") and v["robustness"] != "healthy"
                     and (v["state"] == "attached" or v["robustness"] == "faulted")][:8],
         "disks": disks,
+        "minimum_free_pct": minimum if minimum is not None and 0 <= minimum <= 100 else None,
+        "recovery_active": bool(window),
     }
 
 

@@ -97,6 +97,7 @@
 <script src="/js/container-diagnostics.js?v=page" defer></script>
 <script src="/js/homestead-update.js?v=page" defer></script>
 <script src="/js/views-storage-flow.js?v=page" defer></script>
+<script src="/js/views-storage-overview.js?v=page" defer></script>
 <script src="/js/views-storage-volumes.js?v=page" defer></script>
 <script src="/js/views-storage-volume-details.js?v=page" defer></script>
 <script src="/js/views-storage-shares.js?v=page" defer></script>
@@ -278,7 +279,7 @@
   <aside class="side">
     <div class="brand">
       <img class="brandmark" src="/assets/homestead-mark.svg?v=page" alt="">
-      <div><div class="bname">Homestead</div><div class="bver" data-version="2.10.0">v2.10.0</div><div id="fleetSlot" class="fleet-slot"></div></div>
+      <div><div class="bname">Homestead</div><div class="bver" data-version="2.10.1">v2.10.1</div><div id="fleetSlot" class="fleet-slot"></div></div>
     </div>
     <nav id="nav">
       <div class="navlbl">Overview</div>
@@ -290,6 +291,7 @@
       <a href="/vms" data-view="vms"><svg><use href="#i-vm"/></svg>Virtual Machines</a>
       <a href="/app-store" data-view="store"><svg><use href="#i-store"/></svg>App Store</a>
       <div class="navlbl">Storage</div>
+      <a href="/storage" data-view="space"><svg><use href="#i-layers"/></svg>Storage overview</a>
       <a href="/volumes" data-view="storage"><svg><use href="#i-disk"/></svg>Volumes</a>
       <a href="/shares" data-view="shares"><svg><use href="#i-share"/></svg>Network Shares</a>
       <a href="/data-protection" data-view="protect"><svg><use href="#i-shield"/></svg>Data Protection</a>
@@ -323,14 +325,12 @@
           <input id="globalSearch" class="search" placeholder="Search apps, VMs and hosts" aria-label="Search" role="combobox" aria-controls="searchResults" aria-autocomplete="list" aria-expanded="false" autocomplete="off">
           <div id="searchResults" class="searchresults hidden" role="listbox" aria-label="Search results"></div>
         </div>
-        <!-- Everything that wants attention, in one place: Homestead's own
-             update, container updates, and image checks that failed. -->
         <!-- The guide stays available after setup, including outside the demo. -->
         <button class="iconbtn setupbtn hidden" id="setupbtn" type="button" title="Setup guide" aria-label="Open the setup guide"><svg aria-hidden="true"><use href="#i-guide"/></svg></button>
         <!-- On a phone, the page's main button (Deploy, Create volume) as ＋ (core-paint phoneBar). -->
         <button type="button" class="iconbtn phone-primary" id="phonePrimary" hidden><svg aria-hidden="true"><use href="#i-add"/></svg></button>
         <details class="actionmenu bellmenu" id="bell"><summary class="iconbtn" title="Nothing needs you" aria-label="Notifications">
-          <svg><use href="#i-bell"/></svg><span id="bellCount" class="hidden">0</span><b id="bellErrors" class="hidden"></b></summary>
+          <svg><use href="#i-bell"/></svg><span id="bellCount" class="hidden">0</span></summary>
           <div class="actionmenu-pop bellpop" id="bellPop"><div class="bell-empty">Nothing needs you</div></div></details>
         <button type="button" class="iconbtn" id="opensettings" title="Your settings" aria-label="Your settings"><svg aria-hidden="true"><use href="#i-gear"/></svg></button>
         <button type="button" class="whoami" id="whoami" title="Account" aria-label="Account and settings"><span class="av" id="whoav">?</span>

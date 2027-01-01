@@ -9,7 +9,7 @@ const fs = require("node:fs"), vm = require("node:vm");
 const between = require("./helpers/between");
 
 const path = (kind, reach, via, more = {}) => ({ kind, reach, address: "", ports: [], host: "", path: "", network: "",
-  signin: "", via, ...more });
+  signin: "", funnel: "", via, ...more });
 const appRow = (name, group, paths, more = {}) => ({ kind: "Deployment", namespace: "lab", name, system: false, self: false,
   stopped: false, orphan: "", group, paths, firewall: { state: "open", policies: [], allowing: [], not_covered: [] }, ...more });
 const lanRow = (name, more = {}) => appRow(name, "lan", [path("load_balancer", "lan", { kind: "Service", name: `lab/${name}` },
@@ -19,6 +19,9 @@ const nodePortRow = (name, port) => appRow(name, "lan", [path("node_port", "lan"
 const hostNetRow = (name, more = {}) => appRow(name, "lan", [path("host_network", "lan", { kind: "App", name: `lab/${name}` },
   { ports: ["8123/TCP"] })], { firewall: { state: "open", policies: [], not_covered: ["host_network"] }, ...more });
 const sysHostNetRow = name => hostNetRow(name, { namespace: "kube-system", system: true });
+const TAILNET = path("tailnet", "tailnet", { kind: "Service", name: "lab/photos" },
+  { address: "photos.example.ts.net", ports: ["80/TCP"] });
+const FUNNEL = path("funnel", "internet", { kind: "Ingress", name: "lab/photos" }, { address: "photos.example.ts.net", host: "*", path: "/" });
 const unknownRow = name => appRow(name, "unknown", []);
 const tunnelRow = name => appRow(name, "tunnel", []);
 const clusterRow = name => appRow(name, "cluster", [path("cluster_address", "cluster", { kind: "Service", name: `lab/${name}` },
@@ -119,7 +122,7 @@ test("each path says how Homestead knows", async () => {
       path("ingress", "lan", { kind: "Ingress", name: "lab/all" }, { host: "*" })])];
   const { all } = await shown(answer({ apps }));
   for (const words of ["192.0.2.10:8080", "Service lab/web · load balancer address", "Port 30080 on every host",
-    "Service lab/np · NodePort", "Port 8123 on its host", "lab/ha · host network", "Cluster address 10.43.0.10:5432",
+    "Service lab/np · NodePort", "Any port on its host", "lab/ha · host network · known port 8123", "Cluster address 10.43.0.10:5432",
     "Service lab/db", "192.0.2.70 on lab/vlan20", "lab/cam · own LAN address", "On LAN network lab/vlan30",
     "lab/nvr · extra network card", "Port 18080 on its host", "lab/hp · host port", "Address pending",
     "192.0.2.12:53/UDP", "Service lab/ext · external address", "docs.example.com/", "Ingress lab/docs · 192.0.2.30",
@@ -128,9 +131,14 @@ test("each path says how Homestead knows", async () => {
   }
 });
 
-test("the host network with no declared port says any port", async () => {
-  const { all } = await shown(answer({ apps: [appRow("agent", "lan", [path("host_network", "lan", { kind: "App", name: "lab/agent" })])] }));
-  assert.match(all, /Any port on its host/);
+test("an app on the host network can use any port, and the ports it declares are the known ones", async () => {
+  const onHost = (name, ports, more = []) => appRow(name, "lan", [path("host_network", "lan", { kind: "App", name: `lab/${name}` }, { ports }), ...more]);
+  const none = (await shown(answer({ apps: [onHost("agent", [])] }))).all;
+  assert.match(none, /Any port on its host lab\/agent · host network No firewall/);
+  // Beside another path: each keeps its own ports.
+  const { all } = await shown(answer({ apps: [onHost("dns", ["53/TCP", "53/UDP", "8080/TCP"], [TAILNET])] }));
+  assert.match(all, /Any port on its host lab\/dns · host network · known ports 53, 53\/UDP, 8080 photos\.example\.ts\.net:80/);
+  assert.doesNotMatch(all, /Ports? 53[^<]* on its host/);
 });
 
 test("the row names what it is, and a Service row whether its app is known", async () => {
@@ -306,12 +314,12 @@ test("firewall words: limited, open, unread, unmatched, not covered", async () =
 test("the guide says what is read and what is not", async () => {
   const { all } = await shown(answer({ apps: [lanRow("web")] }));
   assert.match(all, /Where this comes from/);
-  assert.match(all, /Not read: Tailscale Serve and Funnel, any other ingress controller's own routes and pods that no Deployment, StatefulSet, DaemonSet or VM starts\./);
+  assert.match(all, /Not read: Tailscale Serve and Funnel set up without an Ingress, any other ingress controller's own routes and pods that no Deployment, StatefulSet, DaemonSet or VM starts\./);
   assert.match(all, /Routes of Traefik, Gateway API, Contour, Istio, Kong, OpenShift and APISIX are counted, not read\. When one exists or a count fails, apps with no other path are listed under Not known\./);
   assert.doesNotMatch(all, /Envoy Gateway|are served, and Homestead does not look/);
   assert.match(all, /Tunnels are found by their image's name: cloudflared, tailscale, ngrok and newt\. A tunnel scaled to 0 still counts\./);
   assert.match(all, /Only Kubernetes NetworkPolicies are read as firewall rules\. Cilium and Calico policies are not\./);
-  assert.match(all, /A load balancer Service also opens its ports on every host's address, as a NodePort Service does\. These are not listed apart\./);
+  assert.match(all, /A load balancer Service normally also opens its ports on every host's address, as a NodePort Service does\. For a load balancer, these are listed only when its class is named tailscale\./);
 });
 
 test("no screen text says you, no sign-in, or workload", async () => {
@@ -354,8 +362,8 @@ test("an app on a NodePort, a host port or the host network is an attention item
     ["reach", "reach", "lab/home-assistant · uses the host's network"],
     ["reach", "reach", "lab/web · port 18080 on its host"]]);
   assert.equal(items[0].where, '[data-reach="Deployment/lab/paperless"]');
-  assert.equal(items[0].why, "A NodePort Service opens this port on every host's address. Check that this is meant.");
-  assert.equal(items[1].why, "The app listens on its host's own addresses, outside the firewall rules.");
+  assert.equal(items[0].why, "The Service opens this port on every host's address. Check that this is meant.");
+  assert.equal(items[1].why, "The app can use any port on its host's own addresses, outside the firewall rules.");
   assert.equal(items[2].why, "The app takes this port on its host's own address. Check that this is meant.");
 });
 
@@ -457,8 +465,8 @@ test("warnings are a list, so the notice is a summary bar", async () => {
 test("rows that need attention carry a chip and a reason", async () => {
   const { out, all } = await shown(answer({ apps: [nodePortRow("np", 30080), hostNetRow("ha"), unknownRow("db"), lanRow("web")],
     connectors: [connector("edge-tunnel")], unread: [{ source: "services", error: "x" }] }));
-  assert.match(all, /On every host .*A NodePort Service opens this port on every host's address/);
-  assert.match(all, /Host network .*The app listens on its host's own addresses/);
+  assert.match(all, /On every host .*The Service opens this port on every host's address/);
+  assert.match(all, /Host network .*The app can use any port on its host's own addresses/);
   assert.match(all, /Not known Services and lab\/edge-tunnel \(cloudflared\)/);
   assert.equal((out.html.match(/class="ui-chip warn/g) || []).length, 3);
 });
@@ -554,7 +562,46 @@ test("the page has words for every value the server's shape sheet allows", () =>
   const keys = name => Object.keys(vm.runInContext(name, ctx)).sort();
   assert.deepEqual(keys("REACH_SOURCE"), [...sheet.values["unread.source"]].sort());
   assert.deepEqual(keys("REACH_ROUTE_GROUP"), [...sheet.values["not_read.group"]].sort());
+  assert.deepEqual([...keys("REACH_PATH"), "tunnel"].sort(), [...sheet.values["path.kind"]].sort());
+  assert.deepEqual(keys("REACH_GROUPS"), [...sheet.values.group].sort());
   for (const kind of sheet.values["connector.kind"]) assert.ok(keys("REACH_KIND").includes(kind), kind);
   assert.deepEqual(keys("REACH_FIREWALL"), [...sheet.values["firewall.state"]].sort());
   assert.deepEqual(keys("REACH_ORPHAN"), sheet.values.orphan.filter(Boolean).sort());
+});
+
+test("an app on the tailnet has its own group, after the LAN, and only an Ingress says when Funnel is not known", async () => {
+  const pending = appRow("wiki", "tailnet", [Object.assign({}, TAILNET, { address: "", via: { kind: "Service", name: "lab/wiki" } })]);
+  const inner = appRow("notes", "tailnet", [path("tailnet_ingress", "tailnet", { kind: "Ingress", name: "lab/notes" },
+    { address: "notes.example.ts.net", host: "*", path: "/app", funnel: "not_known" })]);
+  const { ctx, out, all } = await shown(answer({ apps: [clusterRow("db"), pending, inner, appRow("photos", "tailnet", [TAILNET]), lanRow("web")] }));
+  assert.deepEqual(groups(out.html), ["lan", "tailnet", "cluster"]);
+  assert.match(all, /Tailscale network Devices on the Tailscale network can connect to these apps when its access rules allow it\./);
+  assert.doesNotMatch(all.split("Where this comes from")[0], /may connect there|on every host/);
+  for (const words of ["photos.example.ts.net:80", "Service lab/photos · Tailscale ",
+    "Port 80 on a Tailscale address", "notes.example.ts.net/app", "Ingress lab/notes · Tailscale · Funnel to the internet not known"]) assert.ok(all.includes(words), words);
+  assert.doesNotMatch(all, /load balancer address · |Service lab\/\w+ · Tailscale · Funnel/);
+  assert.match(text(out.summary), /4 apps can be reached from outside the cluster\..*3 from the Tailscale network/);
+  assert.equal(vm.runInContext("reachLine", ctx)(answer({ apps: [pending] })), "1 reachable from outside");
+});
+
+test("Funnel puts an app under Internet, and a mixed app lists every path", async () => {
+  const mixed = appRow("photos", "internet", [FUNNEL, lanRow("photos").paths[0], TAILNET]);
+  const { out, all } = await shown(answer({ apps: [mixed] }));
+  assert.deepEqual(groups(out.html), ["internet"]);
+  assert.match(all, /Internet A tunnel route or Tailscale Funnel sends requests from the internet to these apps\./);
+  for (const words of ["photos.example.ts.net/ ", "Ingress lab/photos · Tailscale Funnel", "192.0.2.10:8080",
+    "photos.example.ts.net:80"]) assert.ok(all.includes(words), words);
+});
+
+test("the tailnet group carries the same caveat as the LAN for routes and tunnels not read", async () => {
+  const { all } = await shown(answer({ apps: [appRow("photos", "tailnet", [TAILNET])], connectors: [connector("edge-tunnel")] }));
+  assert.match(all, /access rules allow it\. A tunnel in this cluster may also publish them\./);
+});
+
+test("a Tailscale Service with a port on every host is under LAN with both paths, and needs attention", async () => {
+  const both = appRow("photos", "lan", [path("node_port", "lan", { kind: "Service", name: "lab/photos" }, { ports: ["31080/TCP"] }), TAILNET]);
+  const { out, all } = await shown(answer({ apps: [both] }));
+  assert.deepEqual(groups(out.html), ["lan"]);
+  for (const words of ["Port 31080 on every host", "photos.example.ts.net:80",
+    "The Service opens this port on every host's address. Check that this is meant."]) assert.ok(all.includes(words), words);
 });

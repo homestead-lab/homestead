@@ -38,7 +38,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "hsk_<id>_<secret>",
-        "description": "Scopes: `read` - Read status: the cluster, nodes, containers, VMs, volumes, alerts and jobs; `logs:read` - Read containers' logs, which can hold passwords and tokens apps print; `containers:control` - Start, stop and restart containers; `containers:manage` - Deploy, edit, scale and move containers (MCP); deleting one waits for a person; `vms:control` - Start, stop, restart, force off and reset virtual machines; `vms:manage` - Create, edit and migrate virtual machines (MCP); deleting one waits for a person; `storage:manage` - Create and resize volumes, snapshot and back them up (MCP); deleting, reverting or restoring waits for a person; `network:manage` - Expose apps and keep the IP address plan (MCP); `cluster:manage` - Namespaces and raw Kubernetes objects (MCP); every change waits for an admin to approve it"
+        "description": "Scopes: `read` - Read status: the cluster, nodes, containers, VMs, volumes, alerts and jobs; `logs:read` - Read containers' logs, which can hold passwords and tokens apps print; `containers:control` - Start, stop and restart containers; `containers:manage` - Deploy, edit, scale and move containers (MCP); deleting one waits for a person; `vms:control` - Start, stop, restart, force off and reset virtual machines; `vms:manage` - Create, edit and migrate virtual machines (MCP); deleting one waits for a person; `storage:manage` - Create and resize volumes, snapshot and back them up (MCP); deleting, reverting or restoring waits for a person; `network:manage` - Expose apps and keep the IP address plan (MCP); `cluster:manage` - Manage namespaces, Kubernetes resources and reviewed host restarts (MCP). Unattended keys can act immediately."
       }
     },
     "schemas": {
@@ -228,6 +228,139 @@
           },
           "kernel": {
             "type": "string"
+          },
+          "hp_power": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "editable": {
+                "type": "boolean"
+              },
+              "editable_settings": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "settings": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "PCI Express Power Management": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Runtime Power Management": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Extended Idle Power States": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "SATA Power Management": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Turbo-boost": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Fast Boot": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "S5 Maximum Power Savings": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Hyperthreading": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Virtualization Technology (VTx)": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "Virtualization Technology for Directed I!O (VTd)": {
+                    "type": "string",
+                    "enum": [
+                      "Disable",
+                      "Enable"
+                    ]
+                  },
+                  "After Power Loss": {
+                    "type": "string",
+                    "enum": [
+                      "Power Off",
+                      "Power On",
+                      "Previous State"
+                    ]
+                  },
+                  "Wake On LAN": {
+                    "type": "string",
+                    "enum": [
+                      "Disabled",
+                      "Boot to Network",
+                      "Boot to Hard Drive",
+                      "Boot to Normal Boot Order"
+                    ]
+                  },
+                  "Startup Delay (sec.)": {
+                    "type": "string",
+                    "enum": [
+                      "0",
+                      "5",
+                      "10",
+                      "15",
+                      "20",
+                      "25",
+                      "30",
+                      "35",
+                      "40",
+                      "45",
+                      "50",
+                      "55",
+                      "60"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "editable",
+              "editable_settings",
+              "settings"
+            ]
           }
         },
         "required": [
@@ -242,7 +375,8 @@
           "pods",
           "vms",
           "os",
-          "kernel"
+          "kernel",
+          "hp_power"
         ]
       },
       "Container": {

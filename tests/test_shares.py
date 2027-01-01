@@ -70,7 +70,7 @@ class ShareTests(unittest.TestCase):
         env = desired["spec"]["template"]["spec"]["containers"][0]["env"]
         self.assertEqual(container["envFrom"], desired["spec"]["template"]["spec"]["containers"][0]["envFrom"])
         self.assertEqual({"TZ": "Europe/London", "USERID": "99", "GROUPID": "100", "PERMISSIONS": ""},
-                         {item["name"]: item["value"] for item in env})
+                         {item["name"]: item["value"] for item in env if "value" in item})
         self.assertEqual("100", container["env"][1]["value"])
 
     def test_smb_identity_keeps_existing_access_when_no_override_is_configured(self):
@@ -336,7 +336,10 @@ class ShareTests(unittest.TestCase):
         dep = self.objects["/apis/apps/v1/namespaces/lab/deployments/homestead-smb"]
         container = dep["spec"]["template"]["spec"]["containers"][0]
         self.assertIn("secure;/shares/secure;yes;yes;no;media", container["args"])
-        self.assertIn("media;new-password", container["args"])
+        self.assertIn("-u", container["args"])
+        login = next(item["valueFrom"]["secretKeyRef"] for item in container["env"] if "valueFrom" in item)
+        logins = self.objects["/api/v1/namespaces/lab/secrets/" + login["name"]]["data"]
+        self.assertEqual("new-password", base64.b64decode(logins[login["key"]]).decode())
         self.assertTrue(container["volumeMounts"][0]["readOnly"])
         self.assertNotIn("password", result["shares"][0])
 

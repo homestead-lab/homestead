@@ -242,6 +242,7 @@ function filterStorageRows() {
 }
 
 async function viewStorage() {
+  if (STATE.view === "space") return viewStorageOverview();
   if (platformLacks("longhorn", "Volumes")) return;
   const token = window.NAV_TOKEN;
   // Same visit: last answers stay until replaced. Another visit: nothing kept.
@@ -307,6 +308,7 @@ function storagePaint(v, parts, missed) {
     + UI.summaryPart({ text: "Show all volumes", run: "STATE.volSpare=false;volumeNeedsOnly(false)" }) : "";
   paint(`${UI.pageHeader(`Volumes`, `${volumeSummary(found, has("st") ? st : null, { q, reading: !has("st") })}${showing}`, `${moreMenu([spare.length ? { label: STATE.volSpare ? "Show all volumes" : `Show the ${spare.length} unused`, icon: "list", run: "STATE.volNeeds=false;STATE.volSpare=!STATE.volSpare;viewStorage()",
           tip: "Volumes that no app, VM or job uses, and volumes kept after their claim was deleted. These are the ones to review when freeing space." } : null,
+        { label: "Storage overview", icon: "layers", run: "go('space')", tip: "Space used by volumes, copies and snapshots across this cluster." },
         { label: "Rebalance copies…", icon: "layers", run: "volumeRebalance()", need: "operator", tip: "Move volume copies so that hosts hold similar amounts. Nothing restarts." },
         { label: "Disks", icon: "disk", run: "lhDisks()", need: "admin", tip: "Every disk on every host, the space Longhorn may allocate on each, and disks to add." },
         { label: "Storage classes", icon: "disk", run: "settingsTab('hardware',true,'storageClassesCard');go('settings')", tip: "The storage classes new volumes are created from, in Settings › Hardware and storage." }])}
@@ -433,6 +435,8 @@ window.volumeDelete = async x => {
   volumeDeleteTarget = {name: x.name, pvc_name: x.pvc_name, namespace: x.namespace, ...(x.pv ? {pv: x.pv} : {})};
   window.__volumeDeletePlan = null;
   const namespace = x.namespace || "lab", name = x.pvc_name || x.name;
+  // A claim the page knows no volume for is asked for as one without (#1905):
+  // the server refuses when it has one, as it is then not what the page showed.
   // A Released volume is asked for by its PV (#932): its claim name may be
   // another volume's now, and only the server can say which is which.
   modal(x.pv ? "Delete released volume · " + x.pv : "Delete volume · " + name,
@@ -440,7 +444,7 @@ window.volumeDelete = async x => {
   const waiting = $("#volumeDeleteReview");
   let p;
   try {
-    p = await api(`/api/volumes/delete-plan?ns=${encodeURIComponent(namespace)}&name=${encodeURIComponent(name)}&volume=${encodeURIComponent(x.name)}${x.pv ? `&pv=${encodeURIComponent(x.pv)}` : ""}`);
+    p = await api(`/api/volumes/delete-plan?ns=${encodeURIComponent(namespace)}&name=${encodeURIComponent(name)}&volume=${encodeURIComponent(x.name || "")}${x.pv ? `&pv=${encodeURIComponent(x.pv)}` : x.name ? "" : "&unbound=1"}`);
   } catch (e) {
     if (request !== volumeDeleteRequest || $("#volumeDeleteReview") !== waiting) return;
     return void ($("#mbody").innerHTML = UI.callout("bad", "Impact check failed.", esc(e.message)) +

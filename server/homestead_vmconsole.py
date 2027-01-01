@@ -19,6 +19,7 @@ import threading
 import urllib.parse
 
 import homestead_console as WS
+import homestead_host_access as HOSTACCESS
 import homestead_sessions as SESSIONS
 
 KINDS = {"vnc": "vnc", "serial": "console"}
@@ -80,6 +81,7 @@ class VmConsole:
         get = lambda key, default="": (query.get(key) or [default])[0]
         namespace, name, kind = get("ns"), get("vm"), get("kind", "vnc")
         validate(namespace, name, kind, self.system_namespaces)
+        HOSTACCESS.require_vm_target(namespace, name)     # Homestead's own VMs are an admin's, as its apps are
 
         if (handler.headers.get("Upgrade") or "").lower() != "websocket":
             return handler._send(426, {"error": "websocket upgrade required"})

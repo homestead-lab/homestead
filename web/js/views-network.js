@@ -157,7 +157,7 @@ function networkSectionLine(key) {
       : `${plural(data.registered_vips.length, "virtual IP")}${data.shared_vip?.ip ? ` · default ${data.shared_vip.ip}` : ""}`),
     addresses: () => data && `${plural((data.addresses?.nodes || []).length, "host")} · ${data.summary.listeners} listening`,
     ip: () => STATE.data.ipam ? plural((STATE.data.ipam.subnets || []).length, "subnet") : "Subnets, DHCP and reservations",
-    lan: () => window.__vmCreateOptions ? plural((window.__vmCreateOptions.network_details || []).length, "network") : "VLANs and bridges",
+    lan: () => (window.__vmCreateOptions?.network_details || []).length || (window.__vmCreateOptions && !window.__vmCreateOptions.vm_network_options?.unread) ? plural((window.__vmCreateOptions.network_details || []).length, "network") : "VLANs and bridges",
     ports: () => ports && `${plural(ports.counts?.ports || 0, "port")} on ${plural(ports.counts?.hosts || 0, "host")}`,
     reach: () => STATE.data.exposure ? reachLine(STATE.data.exposure) : "Paths into each app",
     firewall: () => STATE.data.firewall ? plural(STATE.data.firewall.policies.length, "policy", "policies") : "Workload policies",
@@ -829,11 +829,14 @@ window.vipLabel = async ip => {
 async function networkVmNetsPaint() {
   let unread = "";
   const opts = await api("/api/vm/create-options").catch(e => { unread = e.message; return null; });
-  if (opts) window.__vmCreateOptions = opts;
+  // Unread is not "no LAN networks yet": the list read whole before stays, said to be from before (#620).
+  // A list is whole when it has rows, or nothing said it could not be read.
+  const whole = o => o && ((o.network_details || []).length || !o.vm_network_options?.unread);
+  if (opts && !whole(opts)) unread = opts.vm_network_options.unread;
+  if (opts && (whole(opts) || !whole(window.__vmCreateOptions))) window.__vmCreateOptions = opts;
   const host = $("#netVmNets");
   if (!host) return;
-  // Unread is not "no LAN networks yet": the list read before stays, said to be from before (#620).
-  const kept = window.__vmCreateOptions;
+  const kept = whole(window.__vmCreateOptions) ? window.__vmCreateOptions : null;
   const html = !unread ? networkVmNetsHtml(kept || {})
     : kept ? `${networkVmNetsHtml(kept)}${UI.callout("warn", "The LAN networks could not be read", `${esc(unread)} This is the last list read.`)}`
     : UI.callout("warn", "The LAN networks could not be read", esc(unread));
@@ -897,6 +900,8 @@ window.nodeBridgeGo = async node => {
 
 function networkVmNetsList(opts) {
   const rows = opts.network_details || [];
+  const unread = opts.vm_network_options?.unread;
+  if (!rows.length && unread) return UI.callout("warn", "The LAN networks could not be read", esc(unread));
   return rows.length ? `<div class="vip-own">${rows.map(n => `<div class="vip-chip ${n.lan ? "free" : "used"}">
       <div class="vip-name"><b class="mono">${esc(n.name)}</b><span class="dim xs">${n.vlan ? `VLAN ${esc(n.vlan)}` : n.lan ? "untagged" : esc(n.type || "network")}${n.bridge ? ` · ${esc(n.bridge)}` : ""}</span></div>
       ${UI.chip(n.lan ? (n.type === "macvlan" ? "LAN · containers" : n.type === "macvtap" ? "LAN · VMs" : "LAN") : "not bridged", n.lan ? "ok" : "neutral",

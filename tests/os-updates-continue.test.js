@@ -45,6 +45,40 @@ const review = (first = {}, extra = {}) => ({ blocked: "", review_token: "tok", 
   hosts: [host("node-b", first), host("node-c", { updates: [{ name: "vim" }] }), host("node-a", { homestead_here: true })], ...extra });
 const stoppedRun = { id: "os-1", status: "stopped", canary: "node-b", canary_unrestarted: true, nodes: ["node-b", "node-c", "node-a"] };
 
+test("Jobs and OS updates expose the current timer to admins and require confirmation", async () => {
+  const {c, fields, sent, toasts} = setup();
+  fields["#jobSummary"] = {};
+  vm.runInContext(fs.readFileSync("web/js/operations.js", "utf8"), c);
+  c.fmtNext = () => "Friday 09:00";
+  c.refreshOperations = () => {};
+  const monitor = {id:"os-1", first:"node-b", next:"node-c", token:"bound", until:Date.now()/1000+100, restart:"never", unrestarted:true};
+  const job = {id:"job", kind:"os-rollout", status:"running", title:"OS update", os_monitoring:monitor};
+  const status = () => c.osUpdatesStatusHtml({rollout:{...job, nodes:stoppedRun.nodes}});
+  assert.match(c.operationCard(job), /Monitoring until Friday 09:00[\s\S]*Skip remaining wait/);
+  assert.match(status(), /Skip remaining wait/);
+  for (const patch of [{status:"cancelled"}, {kind:"host-os"}, {cancellable:false}, {os_monitoring:null},
+    {os_monitoring:{...monitor,until:1}}]) assert.doesNotMatch(c.operationCard({...job,...patch}), /Skip remaining wait/);
+  c.can = role => role !== "admin";
+  assert.doesNotMatch(c.operationCard(job) + status(), /Skip remaining wait/);
+  c.api = async (path, options) => {sent.push([path,options.method,JSON.parse(options.body)]); return {detail:"Checking again"};};
+  let approve = false;
+  c.ask = async (message, options) => {
+    assert.match(message,/node-b still needs a restart[\s\S]*node-c[\s\S]*will not restart automatically/);
+    assert.equal(options.cancel, "Keep monitoring");
+    return approve;
+  };
+  c.can = () => true;
+  await c.skipOsWait(monitor);
+  assert.equal(sent.length, 0);
+  approve = true;
+  await c.skipOsWait(monitor);
+  assert.deepEqual(sent, [["/api/os-updates/skip-wait","POST",{id:"os-1",token:"bound",confirm:true}]]);
+  assert.deepEqual(toasts, [["ok","Checking again"]]);
+  c.api = async () => {throw Error("Storage still rebuilding");};
+  await c.skipOsWait(monitor);
+  assert.deepEqual(toasts.at(-1), ["bad","Storage still rebuilding"]);
+});
+
 test("a run stopped after its first host offers Continue; any other run does not", () => {
   const { c } = setup();
   const actions = vm.runInContext("osUpdatesRunActions", c);

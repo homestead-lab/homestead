@@ -42,7 +42,7 @@ its scopes later without a new token:
 | `vms:manage` | Create, edit and migrate VMs; ISOs and k3s clusters of VMs; ask to delete one |
 | `storage:manage` | Create and grow volumes, snapshot and back up, backup groups and jobs, balance storage; ask to delete, revert or restore |
 | `network:manage` | Expose apps, and keep the IP address plan |
-| `cluster:manage` | Namespaces and raw Kubernetes objects - only an admin may change them, so each change waits for an admin to approve it |
+| `cluster:manage` | Namespaces, raw Kubernetes objects and managed host restarts. An admin approves changes unless the admin has enabled unattended access. |
 
 Give the agent `read` alone first and see what it makes of your cluster. Add
 scopes when you want it to act. Use HTTPS: the key travels in a header. Set
@@ -108,6 +108,9 @@ Tools come in three classes:
 | `list_alerts` | What is wrong right now, as the app's bell shows it | `read` | read |
 | `get_job` | A background job by the id an action answered with | `read` | read |
 | `host_failure_forecast` | For every host: if it failed, whether the others would have room for what it runs, tier by tier, and how many StatefulSets would wait until their pod is deleted | `read` | read |
+| `get_host_network` | Check a host’s network links and transmit timeouts. A missing counter means the driver or probe did not report it. | `read` | read |
+| `preview_host_restart` | Review workloads, surviving copies, temporary files, host devices and blockers. Get separate approval for `accept_local_effects` and `accept_reduced_redundancy` when listed. Persistent local volumes still block the restart. | `read` | read |
+| `restart_host` | Restart one host using its exact name, confirmation and current review. Follow the returned job with `get_job` | `cluster:manage` | destructive |
 | `host_failure_preview` | One host: if it went down, what stops, waits or moves and where, and why - apps, StatefulSets, VMs, volumes at risk and addresses | `read` | read |
 | `list_jobs` | Background jobs, newest first: what runs, what finished and what failed | `read` | read |
 | `get_job_log` | What a job wrote as it ran: its pod's log, or its steps | `read` | read |
@@ -397,7 +400,7 @@ can have it.
   can expand **Run a command**, review it and run it once. No diagnostic read
   starts or restarts the app. Kubernetes cannot provide deleted pods' logs.
 - **Never available to agents:** users, keys and settings; interactive shells;
-  Secrets; the file manager; host power and updates; Homestead itself; and linked
+  Secrets; the file manager; forced restarts, host shutdowns and OS updates; Homestead itself; and linked
   clusters. Hosts are read-only.
 - **Audited.** Every call is recorded (below).
 

@@ -25,6 +25,7 @@ client call.
 """
 import ast
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -152,7 +153,10 @@ class DiskWritesGuardedTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 CONFLICTS.require_clear([retire], kind, {"node": "node-a"})
         scope = mock.MagicMock(side_effect=ValueError("held"))
+        # The host's disk lock is taken first; its file goes in a temporary data folder.
+        folder = self.enterContext(tempfile.TemporaryDirectory())
         with mock.patch.dict(DISKS.GUARDS, {name: scope for name in DISKS.REQUIRED_GUARDS}), \
+                mock.patch.object(DISKS.OPS, "DATA_DIR", folder), \
                 mock.patch.object(DISKS.OPS, "stored", return_value=[retire]):
             self.assertIn("held", DISKS.retire_held(retire))
             self.assertFalse(CANCEL.disk_retire_plan(retire).get("can", True))

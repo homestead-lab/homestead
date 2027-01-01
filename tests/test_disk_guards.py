@@ -8,6 +8,7 @@ functions with the three real guards installed, a job store stand-in, and a
 Kubernetes read that only says it was reached.
 """
 import sys
+import tempfile
 import threading
 import types
 import unittest
@@ -71,6 +72,8 @@ class Guarded(unittest.TestCase):
             if hasattr(DISKS, name):
                 self.enterContext(mock.patch.object(DISKS, name, getattr(DISKS, name)))
         self.enterContext(mock.patch.dict(getattr(DISKS, "GUARDS", {})))
+        # The per-host disk lock's file lives in the data folder: this test's own.
+        self.enterContext(mock.patch.object(DISKS.OPS, "DATA_DIR", self.enterContext(tempfile.TemporaryDirectory())))
         self.ops = Operations()
         for module in (V2, ALLOC, RUNTIME):
             self.enterContext(mock.patch.object(module, "ops", self.ops))
@@ -109,8 +112,12 @@ class Guarded(unittest.TestCase):
         for name, apply in actions(self.ops).items():
             with self.subTest(action=name):
                 self.assertEqual(self.attempt(apply), "reached")
-                # The guard holds the job store's lock for the whole change.
-                self.assertTrue(all(self.reached), self.reached)
+                # The job store's lock is held for the checks only, not across
+                # the change: other jobs start and cancel meanwhile.
+                # Starting a retire keeps it from its check to its saved job, as
+                # any job start does; it runs no host script.
+                if name != "retire_start":
+                    self.assertFalse(any(self.reached), self.reached)
 
 
 class NormalOrderTests(Guarded):
@@ -145,6 +152,60 @@ class NormalOrderTests(Guarded):
     def test_the_inventory_shows_the_saved_preparation(self):
         self.ops.items.append(V2_TASK)
         self.assertEqual([t["id"] for t in DISKS.v2_tasks()], ["v2"])
+
+
+class HostLockTests(Guarded):
+    """A disk change on a host holds that host, on every copy, for as long as it
+    runs; the job store's lock only for its checks."""
+
+    def hold(self, node="node-1"):
+        """Another request's disk change, running on node in another thread
+        until the test ends."""
+        started, done = threading.Event(), threading.Event()
+        def change(*args, **kwargs):
+            started.set()
+            done.wait(10)
+            raise Reached(args)
+        DISKS.bind(change, change, lambda: {})
+        def run():
+            try:
+                DISKS.set_up({"node": node, "device": "/dev/sdb"})
+            except Exception:
+                pass
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.assertTrue(started.wait(5), "the first change started")
+        self.addCleanup(worker.join, 10)
+        self.addCleanup(done.set)
+
+    def test_a_second_disk_change_on_the_host_is_refused_at_once_naming_the_first(self):
+        self.hold()
+        for name, apply in actions(self.ops).items():
+            with self.subTest(action=name):
+                self.assertRegex(self.attempt(apply),
+                                 "^refused: Setting up /dev/sdb is running on node-1. Start this when it has finished.")
+
+    def test_a_disk_change_on_another_host_goes_through(self):
+        self.hold("node-2")
+        self.bind()
+        self.assertAllThrough()
+
+    def test_other_requests_take_the_job_store_while_a_disk_change_runs(self):
+        self.hold()
+        took = []
+        thread = threading.Thread(target=lambda: took.append(self.ops._lock.acquire(timeout=2) and self.ops._lock.release() is None))
+        thread.start(); thread.join(5)
+        self.assertEqual([True], took)
+
+    def test_a_disk_job_on_the_host_cannot_start_while_a_disk_change_runs(self):
+        self.hold()
+        body = {"node": "node-1", "disk": "data", "role": "os", "size_gib": 200, "request_id": "a" * 24,
+                "confirm_capacity": True, "capacity_token": "token"}
+        for module in (V2, ALLOC, RUNTIME):
+            with self.subTest(kind=module.KIND), \
+                    self.assertRaisesRegex(ValueError, "^Setting up /dev/sdb is running on node-1. Start this when it has finished."):
+                module.start(dict(body))
+        self.assertEqual([], self.ops.items, "nothing was saved")
 
 
 class KeptGuardsTests(Guarded):

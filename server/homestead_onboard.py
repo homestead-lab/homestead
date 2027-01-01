@@ -23,6 +23,8 @@ import re
 import time
 import urllib.error
 
+import homestead_api_errors as API_ERRORS
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_kube as KUBE
 import homestead_storage_conflicts as CONFLICTS
 import homestead_whole_copy as WHOLE
@@ -246,40 +248,101 @@ def _roles(node):
                   if k.startswith("node-role.kubernetes.io/") and labels[k] in ("true", ""))
 
 
-def _replicas_by_node(strict=False):
-    """Each volume's replicas by node. strict: removing a node decides what
-    is lost from this, so a failed read is not "no replicas" - unless Longhorn
-    is not installed at all (404). A copy is healthy when it runs, or when it
-    is a whole copy of a detached volume by the one rule (homestead_whole_copy):
-    Longhorn keeps those stopped, not lost."""
+COPIES_UNREAD = "Longhorn's volume copies could not be read, so what the host holds is unknown. Try again."
+
+
+class _Copies:
+    """Every volume copy Longhorn records, and which volumes have a healthy one
+    on another host (homestead_whole_copy.why_not_counted): the one answer the
+    review, the removal and the leftovers card share (#1862)."""
+
+    def __init__(self, replicas, volumes, nodes, lh_nodes):
+        states = {(v.get("metadata") or {}).get("name"): (v.get("status") or {}).get("state") for v in volumes}
+        self._claims = {(v.get("metadata") or {}).get("name"): (v.get("status") or {}).get("kubernetesStatus") or {} for v in volumes}
+        ready = {n["metadata"]["name"]: WHOLE.ready(n) for n in nodes}
+        longhorn = {n["metadata"]["name"]: n for n in lh_nodes}
+        self._on, self._of = {}, {}
+        for replica in replicas:
+            spec = replica.get("spec") or {}
+            host, volume = spec.get("nodeID") or "", spec.get("volumeName") or ""
+            at = "gone" if host not in ready else "ready" if ready[host] else "down"
+            why = WHOLE.why_not_counted(replica, volume_state=states.get(volume), host=at,
+                                        longhorn=WHOLE.longhorn_holds(longhorn.get(host), spec.get("diskID")))
+            self._on.setdefault(host, []).append(replica)
+            self._of.setdefault(volume, []).append((host, at, why, bool(spec.get("healthyAt"))))
+
+    def claim(self, volume):
+        """(namespace, claim) a person knows the volume by, as Longhorn records it."""
+        k8s = self._claims.get(volume) or {}
+        return k8s.get("namespace", ""), k8s.get("pvcName", "")
+
+    def records(self, host):
+        return list(self._on.get(host, ()))
+
+    def volumes(self, host):
+        return sorted({(r.get("spec") or {}).get("volumeName") or "" for r in self._on.get(host, ())})
+
+    def _others(self, volume, host):
+        return [copy for copy in self._of.get(volume, ()) if copy[0] != host]
+
+    def only_here(self, host):
+        """The volumes on host with no healthy copy on another host. An error
+        when that turns on a state Longhorn does not give: never a guess."""
+        found = []
+        for volume in self.volumes(host):
+            others = self._others(volume, host)
+            if any(not why for _, _, why, _ in others):
+                continue
+            unknown = sorted({other for other, _, why, _ in others if why == "unknown"})
+            if unknown:
+                raise ValueError(f"Longhorn does not say whether {unknown[0]} and its disks are Ready. "
+                                 f"{unknown[0]} holds a copy of {volume}, so what {host} alone holds is unknown. Try again.")
+            found.append(volume)
+        return found
+
+    def why(self, volume, host):
+        """Why no copy on another host counts, a sentence for each."""
+        said = []
+        for other, at, why, _ in sorted(self._others(volume, host)):
+            if not why or not other:     # a copy Longhorn has not given a host holds nothing
+                continue
+            away = {"down": ", and that host is also down", "gone": ", and that host is no longer in the cluster"}.get(at, "")
+            said.append({"deleting": f"The copy on {other} is being deleted{away}.",
+                         "failed": f"The copy on {other} has failed{away}.",
+                         "stale": f"The copy on {other} has not been healthy since it last failed{away}.",
+                         "unfinished": f"The copy on {other} is unfinished{away}." if away
+                         else f"The copy on {other} is still being rebuilt.",
+                         "down": f"The copy on {other} is on a host that is also down.",
+                         "gone": f"The copy on {other} is on a host that is no longer in the cluster.",
+                         "longhorn": f"The copy on {other} is on a host that Longhorn does not report as Ready.",
+                         "disk": f"The copy on {other} is on a disk that Longhorn does not report as Ready.",
+                         "unconfirmed": f"Longhorn does not report the copy on {other} as healthy."}[why])
+        return " ".join(said) or "No other copy is recorded."
+
+    def may_return(self, volume, host, longhorn=False):
+        """The hosts that are down, not removed, and hold a copy that was whole;
+        with longhorn, the hosts that are up but that Longhorn does not report
+        as Ready (pressure on the host, its Longhorn manager restarting)."""
+        return sorted({other for other, at, why, whole in self._others(volume, host)
+                       if whole and why != "deleting" and (at == "ready" and why == "longhorn" if longhorn else at == "down")})
+
+    def rebuilding(self, volume, host):
+        return any(why == "unfinished" and at == "ready" for _, at, why, _ in self._others(volume, host))
+
+
+def _read_copies(nodes=None):
+    """The copies as they are now. What is lost is decided from this, so a read
+    that failed is an error, never "no copies"; only a cluster whose API says
+    Longhorn is not installed has none."""
+    lh = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system/"
     try:
-        replicas = kget("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/replicas").get("items", [])
-        volumes = kget("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/volumes").get("items", []) if replicas else []
-    except urllib.error.HTTPError as error:
-        if strict and error.code != 404:
-            raise ValueError("Longhorn's volume copies could not be read, so what the host holds is unknown. Try again.") from error
-        return {}, {}
+        replicas = KUBE.items(lh + "replicas", optional_group="longhorn.io", read=kget)
+        volumes = KUBE.items(lh + "volumes", read=kget) if replicas else []
+        lh_nodes = KUBE.items(lh + "nodes", read=kget) if replicas else []
+        nodes = KUBE.items("/api/v1/nodes", read=kget) if nodes is None else nodes
     except Exception as error:
-        if strict:
-            raise ValueError("Longhorn's volume copies could not be read, so what the host holds is unknown. Try again.") from error
-        return {}, {}
-    states = {(v.get("metadata") or {}).get("name"): (v.get("status") or {}).get("state") for v in volumes}
-    by_volume, by_node = {}, {}
-    for r in replicas:
-        spec, status = r.get("spec") or {}, r.get("status") or {}
-        node, volume = spec.get("nodeID", ""), spec.get("volumeName", "")
-        healthy = (status.get("currentState") == "running" and not spec.get("failedAt")) or \
-            WHOLE.whole_copy(r, None, detached_ok=True, volume_state=states.get(volume))
-        by_volume.setdefault(volume, []).append((node, healthy))
-        by_node.setdefault(node, set()).add(volume)
-    return by_volume, by_node
-
-
-def _only_here(node, by_volume, by_node):
-    """The volumes whose only copy Longhorn records on `node`: no healthy copy on any other node.
-    A gone-for-good removal keeps these records (deep sweep 09-8), so they are not leftovers to force away."""
-    return sorted(v for v in by_node.get(node, ())
-                  if not any(ok and n != node for n, ok in by_volume.get(v, [])))
+        raise ValueError(COPIES_UNREAD) from error
+    return _Copies(replicas, volumes, nodes, lh_nodes)
 
 
 def _age(stamp):
@@ -302,16 +365,17 @@ def _plural(count, word):
 
 
 def _stuck_on(name):
-    """What a dead host still holds: pods, VMs, volume attachments and replica records."""
-    pods = [p for p in _list(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{name}")
-            if (p.get("spec") or {}).get("nodeName") == name]
-    vmis = [v for v in _list("/apis/kubevirt.io/v1/virtualmachineinstances")
-            if (v.get("status") or {}).get("nodeName") == name]
-    attachments = [a for a in _list("/apis/storage.k8s.io/v1/volumeattachments")
-                   if (a.get("spec") or {}).get("nodeName") == name]
-    replicas = [r for r in _list("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/replicas")
-                if (r.get("spec") or {}).get("nodeID") == name]
-    return pods, vmis, attachments, replicas
+    """What a dead host still holds beside its volume copies: pods, VMs and
+    volume attachments. Unread is an error, never "it holds none"."""
+    try:
+        pods = KUBE.items(f"/api/v1/pods?fieldSelector=spec.nodeName%3D{name}", read=kget)
+        vmis = KUBE.items("/apis/kubevirt.io/v1/virtualmachineinstances", optional_group="kubevirt.io", read=kget)
+        attachments = KUBE.items("/apis/storage.k8s.io/v1/volumeattachments", read=kget)
+    except Exception as error:
+        raise ValueError(f"What {name} still holds could not be read. Try again.") from error
+    return ([p for p in pods if (p.get("spec") or {}).get("nodeName") == name],
+            [v for v in vmis if (v.get("status") or {}).get("nodeName") == name],
+            [a for a in attachments if (a.get("spec") or {}).get("nodeName") == name])
 
 
 PASSWORD_SECRET = re.compile(r"^(.+)\.node-password\.(k3s|rke2)$")
@@ -348,15 +412,15 @@ def _claim_users(namespace, claim, workloads):
     return users
 
 
-def _lost_detail(volumes, workloads):
-    """Longhorn volumes by the claim and apps a person knows them by."""
-    by_name = {v["metadata"]["name"]: v for v in _list("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/volumes")}
+def _lost_detail(volumes, workloads, copies, name):
+    """Longhorn volumes by the claim and apps a person knows them by, and why
+    no copy on another host counts."""
     rows = []
     for volume in volumes:
-        k8s = ((by_name.get(volume) or {}).get("status") or {}).get("kubernetesStatus") or {}
-        ns, claim = k8s.get("namespace", ""), k8s.get("pvcName", "")
+        ns, claim = copies.claim(volume)
         rows.append({"volume": volume, "namespace": ns, "claim": claim,
-                     "users": _claim_users(ns, claim, workloads) if claim else []})
+                     "users": _claim_users(ns, claim, workloads) if claim else [],
+                     "why": copies.why(volume, name)})
     return rows
 
 
@@ -375,9 +439,13 @@ def _pins_to(affinity, name):
 
 def _pinned_volumes(name, workloads):
     """Volumes kept on the host itself - k3s's local-path, local volumes -
-    whose data went with it."""
+    whose data went with it. Unread is an error, never "none were kept"."""
     rows = []
-    for pv in _list("/api/v1/persistentvolumes"):
+    try:
+        found = KUBE.items("/api/v1/persistentvolumes", read=kget)
+    except Exception as error:
+        raise ValueError(f"The volumes kept on {name} could not be read, so what it holds is unknown. Try again.") from error
+    for pv in found:
         spec = pv.get("spec") or {}
         claim = spec.get("claimRef") or {}
         # A volume's affinity is "required"; a pod's is the long name.
@@ -478,23 +546,59 @@ def _stop_steps(node):
     return "put it in maintenance mode in Harvester, run /opt/rke2/bin/rke2-uninstall.sh on it"
 
 
-def _only_copies(replicas, lost):
-    """The replica records on the host of volumes whose only copy was there."""
-    lost = set(lost)
-    return [r for r in replicas if (r.get("spec") or {}).get("volumeName") in lost]
+def _of_volumes(replicas, volumes):
+    """The copy records that belong to these volumes."""
+    volumes = set(volumes)
+    return [r for r in replicas if (r.get("spec") or {}).get("volumeName") in volumes]
+
+
+def _volume_names(replicas):
+    return sorted({(r.get("spec") or {}).get("volumeName", "") for r in replicas})
+
+
+def _until_safe(volumes):
+    """Until when Longhorn's record of a host stays for these volumes."""
+    one = len(volumes) == 1
+    return (f"{'that volume has' if one else 'those volumes have'} a healthy copy on another host, "
+            f"or {'is' if one else 'are'} restored from a backup or deleted")
 
 
 def _replica_step(replicas, lost):
-    # Deep sweep 09-8: a volume whose only copy was on the host is not rebuilt from
+    # Deep sweep 09-8: a volume with no healthy copy on another host is not rebuilt from
     # anything, and its record is what says where its data was, so it is kept.
-    kept = _only_copies(replicas, lost)
-    kept_volumes = len({(r.get("spec") or {}).get("volumeName") for r in kept})
+    kept = _of_volumes(replicas, lost)
     step = (f"Delete the {_plural(len(replicas) - len(kept), 'replica record')} Longhorn keeps for it, "
             f"so it rebuilds those volumes from their remaining copies")
     if kept:
-        step += (f"; keep the records of {_plural(kept_volumes, 'volume')} whose only copy was there, "
+        step += (f"; keep the records of {_plural(len(_volume_names(kept)), 'volume')} with no healthy copy on another host, "
                  f"so Longhorn still knows where that data is")
     return step
+
+
+def _loss_warnings(copies, name, lost):
+    """What is given up, and whether waiting may bring a copy back."""
+    if not lost:
+        return []
+    warnings = [f"{_plural(len(lost), 'volume')} with no healthy copy on another host: "
+                f"{', '.join(lost[:6])}{' …' if len(lost) > 6 else ''}. "
+                f"Removing the node gives up on that data."]
+    for longhorn in (False, True):
+        away = {v: copies.may_return(v, name, longhorn) for v in lost}
+        hosts = sorted({host for found in away.values() for host in found})
+        if not hosts:
+            continue
+        one, held = len(hosts) == 1, _plural(sum(1 for found in away.values() if found), "volume")
+        rest = (f"{'It holds' if one else 'They hold'} a copy of {held} listed here and may come back. "
+                f"Waiting is safer than accepting the loss.")
+        if longhorn:
+            warnings.append(f"Longhorn does not report {', '.join(hosts)} as Ready. {rest}")
+        else:
+            warnings.append(f"{', '.join(hosts)} {'is' if one else 'are'} also down. {rest}")
+    unfinished = [v for v in lost if copies.rebuilding(v, name)]
+    if unfinished:
+        warnings.append(f"{_plural(len(unfinished), 'volume')} {'has' if len(unfinished) == 1 else 'have'} a copy that is still "
+                        f"being rebuilt. It does not hold all the data, and can finish only from a host with a healthy copy.")
+    return warnings
 
 
 def removal_plan(name):
@@ -502,7 +606,7 @@ def removal_plan(name):
     node = KUBE.get_optional(f"/api/v1/nodes/{name}", read=kget)
     if not node:
         raise ValueError(f"there is no node called {name}")
-    nodes = (KUBE.get_optional("/api/v1/nodes", read=kget) or {}).get("items", [])
+    nodes = KUBE.items("/api/v1/nodes", read=kget)
     ready = _ready(node)
     roles = _roles(node)
     since = _not_ready_since(node)
@@ -536,15 +640,10 @@ def removal_plan(name):
             warnings.append(f"Remove {name}'s etcd member by hand afterwards. Plain Kubernetes keeps it after the node goes, "
                             f"and still counts it toward quorum: on another control-plane host, "
                             f"etcdctl member list, then etcdctl member remove <its id>.")
-    by_volume, by_node = _replicas_by_node(strict=True)
-    lost, degraded = [], []
-    for volume in sorted(by_node.get(name, ())):
-        healthy_elsewhere = [n for n, ok in by_volume.get(volume, []) if ok and n != name]
-        (degraded if healthy_elsewhere else lost).append(volume)
-    if lost:
-        warnings.append(f"{_plural(len(lost), 'volume')} with no healthy copy anywhere but {name}: "
-                        f"{', '.join(lost[:6])}{' …' if len(lost) > 6 else ''}. "
-                        f"Removing the node gives up on that data.")
+    copies = _read_copies(nodes)
+    lost = copies.only_here(name)
+    degraded = [v for v in copies.volumes(name) if v not in lost]
+    warnings.extend(_loss_warnings(copies, name, lost))
     if degraded:
         warnings.append(f"{_plural(len(degraded), 'volume')} will rebuild the copy {name} held, "
                         f"on the remaining nodes.")
@@ -559,7 +658,8 @@ def removal_plan(name):
         warnings.append(f"{_plural(len(pinned_workloads), 'app')} may run only on {name} "
                         f"({', '.join(w['name'] for w in pinned_workloads[:4])}{' …' if len(pinned_workloads) > 4 else ''}) "
                         f"and wait for it. Gone for good lets them run anywhere.")
-    pods, vmis, attachments, replicas = _stuck_on(name) if not ready else ([], [], [], [])
+    pods, vmis, attachments = _stuck_on(name) if not ready else ([], [], [])
+    replicas = copies.records(name) if not ready else []
     annotations = node["metadata"].get("annotations") or {}
     machine = annotations.get("cluster.x-k8s.io/machine", "")
     machine_ns = annotations.get("cluster.x-k8s.io/cluster-namespace", "fleet-local")
@@ -595,7 +695,7 @@ def removal_plan(name):
             "stuck": {"pods": len(pods), "vms": vm_names, "attachments": len(attachments),
                       "replicas": len(replicas)},
             "lost_volumes": lost, "rebuilt_volumes": degraded,
-            "lost_detail": _lost_detail(lost, workloads) if lost else [],
+            "lost_detail": _lost_detail(lost, workloads, copies, name) if lost else [],
             "pinned_volumes": pinned_volumes, "pinned_workloads": pinned_workloads, "distribution": distribution,
             "machine": {"name": machine, "namespace": machine_ns}, "disk_jobs": jobs, "disk_jobs_stay": stays(jobs), "ok": not blockers}
 
@@ -625,11 +725,13 @@ def remove_node(name, accept_loss=False, gone=False, accept_jobs=(), reviewed_lo
     if plan["blockers"]:
         raise ValueError(plan["blockers"][0])
     if plan["lost_volumes"] and not accept_loss:
-        raise ValueError(f"{_plural(len(plan['lost_volumes']), 'volume')} would lose the only copy. Confirm that first.")
+        lost = plan["lost_volumes"]
+        raise ValueError(f"{_plural(len(lost), 'volume')} {'has' if len(lost) == 1 else 'have'} no healthy copy on another host. "
+                         f"Accept the loss first.")
     unreviewed = sorted(set(plan["lost_volumes"]) - set(reviewed_lost or ()))
     if plan["lost_volumes"] and unreviewed:
-        raise ValueError(f"{', '.join(unreviewed)} now {'has its' if len(unreviewed) == 1 else 'have their'} only copy on "
-                         f"{name}, which the review did not show. Review the removal again.")
+        raise ValueError(f"{', '.join(unreviewed)} now {'has' if len(unreviewed) == 1 else 'have'} no healthy copy on another "
+                         f"host, which the review did not show. Review the removal again.")
     if gone and plan["pinned_volumes"] and not accept_loss:
         raise ValueError(f"{_plural(len(plan['pinned_volumes']), 'volume')} kept on {name} would be created again empty. "
                          f"Confirm that first.")
@@ -638,15 +740,17 @@ def remove_node(name, accept_loss=False, gone=False, accept_jobs=(), reviewed_lo
     # under this lock, so none can be saved in between; afterwards the host is
     # gone. If Longhorn's record is deleted below, a disk retire saved later
     # fails on its first step; if the record is kept (replicas still listed), a
-    # later retire can still run, which is harmless.
-    with OPS.transaction() if OPS is not None else contextlib.nullcontext():
+    # later retire can still run, which is harmless. A disk change is no saved job:
+    # it holds the host's disk lock, taken first, so none runs there meanwhile.
+    with HOST_LOCK.held(name, "The removal of this host") if OPS is not None else contextlib.nullcontext(), \
+            OPS.transaction() if OPS is not None else contextlib.nullcontext():
         left = _require_no_disk_jobs(name, gone, accept_jobs)
+        pods, vmis, attachments = _stuck_on(name) if gone else ([], [], [])     # read before anything changes
         log = []
         lh = f"/apis/longhorn.io/v1beta2/namespaces/longhorn-system/nodes/{name}"
         if KUBE.get_optional(lh, read=kget):
             ksend("PATCH", lh, {"spec": {"allowScheduling": False}}, "application/merge-patch+json")
             log.append(f"Longhorn stopped scheduling to {name}")
-        pods, vmis, attachments, replicas = _stuck_on(name) if gone else ([], [], [], [])
         if gone:
             stopped = sum(_force_delete(f"/apis/kubevirt.io/v1/namespaces/{v['metadata']['namespace']}/"
                                         f"virtualmachineinstances/{v['metadata']['name']}") for v in vmis)
@@ -662,48 +766,47 @@ def remove_node(name, accept_loss=False, gone=False, accept_jobs=(), reviewed_lo
                 log.append(f"Released {_plural(released, 'volume attachment')}")
         ksend("DELETE", f"/api/v1/nodes/{name}")
         log.append(f"Deleted node {name}")
-    secret = _password_secret(name)
-    if secret:
-        _force_delete(secret)
-        log.append(f"Deleted {name}'s node-password Secret, so a rebuilt {name} can join")
+    # The node is gone, so the host cannot be reviewed again: a step that fails
+    # from here on is logged, and the rest still runs and is recorded.
+    def forget_password():
+        secret = _password_secret(name)
+        if secret:
+            _force_delete(secret)
+            log.append(f"Deleted {name}'s node-password Secret, so a rebuilt {name} can join")
+    _or_say(log, f"{name}'s node-password Secret could not be deleted", forget_password)
     if gone:
-        unpinned = [row["name"] for row in plan["pinned_workloads"] if _unpin(row)]
+        unpinned = [row["name"] for row in plan["pinned_workloads"]
+                    if _or_say(log, f"{row['namespace']}/{row['name']} is still tied to {name}", lambda row=row: _unpin(row))]
         if unpinned:
             log.append(f"{', '.join(unpinned)} may run on any host now")
-        remade = [f"{row['namespace']}/{row['claim']}" for row in plan["pinned_volumes"] if _recreate_empty(row)]
+        remade = [f"{row['namespace']}/{row['claim']}" for row in plan["pinned_volumes"]
+                  if _or_say(log, f"{row['namespace']}/{row['claim']} could not be created again empty. "
+                                  f"Create it by hand if it is no longer there", lambda row=row: _recreate_empty(row))]
         if remade:
             log.append(f"Made {', '.join(remade)} again, empty: {'its' if len(remade) == 1 else 'their'} data was on {name}")
-    removed = _delete_machines_for(name, plan["machine"])
+    removed = _or_say(log, f"The Cluster API machine of {name} could not be deleted",
+                      lambda: _delete_machines_for(name, plan["machine"])) or []
     log.extend(f"Deleted Cluster API machine {m}" for m in removed)
     if gone:
         for machine_name in removed:
-            if _unstick_machine(machine_name):
+            if _or_say(log, f"Machine {machine_name} is still held by its finalizers", lambda m=machine_name: _unstick_machine(m)):
                 log.append(f"Cleared the finalizers holding machine {machine_name}")
-        kept = _only_copies(replicas, plan["lost_volumes"])
-        dropped = sum(_force_delete(f"/apis/longhorn.io/v1beta2/namespaces/longhorn-system/replicas/"
-                                    f"{r['metadata']['name']}") for r in replicas if r not in kept)
-        if dropped:
-            log.append(f"Deleted {_plural(dropped, 'volume copy record')}. "
-                       f"Longhorn rebuilds those volumes from their remaining copies.")
+        said, holds = _drop_records(name, plan["lost_volumes"])
+        log.extend(said)
     else:
-        kept = []
-    if kept:
-        volumes = sorted({(r.get("spec") or {}).get("volumeName", "") for r in kept})
-        log.append(f"Kept the copy records of {_plural(len(volumes), 'volume')} whose only copy was on {name} "
-                   f"({', '.join(volumes)}), so Longhorn still knows where that data is. Longhorn keeps its record "
-                   f"of {name} until those volumes are restored from a backup or deleted.")
-    else:
+        holds = False
+    if not holds:
         try:
             ksend("DELETE", lh)
             log.append(f"Deleted Longhorn's record of {name}")
-        except urllib.error.HTTPError as error:
-            if error.code != 404 and plan["lost_volumes"]:
-                # An only copy never rebuilds elsewhere, and the leftovers card has no Force for it.
-                log.append(f"Longhorn kept its record of {name}: it holds the only copy of "
-                           f"{', '.join(plan['lost_volumes'])}. It stays until "
-                           f"{'that volume is' if len(plan['lost_volumes']) == 1 else 'those volumes are'} "
-                           f"restored from a backup or deleted.")
-            elif error.code != 404:
+        except Exception as error:      # the host is gone already: say what is left, never stop here
+            if getattr(error, "code", None) == 404:
+                pass
+            elif plan["lost_volumes"]:
+                # Nothing rebuilds these elsewhere, and the leftovers card has no Force for them.
+                log.append(f"Longhorn kept its record of {name}. No other host has a healthy copy of "
+                           f"{', '.join(plan['lost_volumes'])}. The record stays until {_until_safe(plan['lost_volumes'])}.")
+            else:
                 log.append(f"Longhorn kept its record of {name} for now: it still lists replicas there. "
                            f"Clean up again once they have rebuilt elsewhere, or force it if the host is gone for good.")
     log.extend(f"The saved {DISK_JOBS[job['kind']]} job {job['id']} ({job['title']}) stays, and keeps blocking "
@@ -712,6 +815,60 @@ def remove_node(name, accept_loss=False, gone=False, accept_jobs=(), reviewed_lo
         OPS.start("cluster-cleanup", f"Removed {name}", {"kind": "Node", "name": name},
                   "/system/cluster", {"log": log}, "; ".join(log))
     return {"ok": True, "node": name, "log": log}
+
+
+def _error_text(error):
+    return API_ERRORS.message(error) if isinstance(error, urllib.error.HTTPError) else str(error) or type(error).__name__
+
+
+def _or_say(log, problem, step):
+    """The step's answer, or None with the problem logged when it failed."""
+    try:
+        return step()
+    except Exception as error:
+        log.append(f"{problem}. Open Host cleanup on the Cluster page to check what is left. The error was: {_error_text(error)}")
+        return None
+
+
+def _delete_records(replicas):
+    """Delete these copy records. The ones Longhorn did not delete are returned
+    with why, not raised: it refuses the last whole copy's record."""
+    dropped, refused = 0, []
+    for replica in replicas:
+        try:
+            dropped += _force_delete(f"/apis/longhorn.io/v1beta2/namespaces/longhorn-system/replicas/{replica['metadata']['name']}")
+        except Exception as error:
+            refused.append((replica, _error_text(error)))
+    return dropped, refused
+
+
+def _drop_records(name, lost):
+    """Gone for good: delete the host's copy records, but for the volumes in
+    lost and any that has lost its healthy copy elsewhere since the review.
+    The host is already out of the cluster, so nothing here stops the removal.
+    Returns what to log, and whether Longhorn still holds records of it."""
+    try:
+        copies = _read_copies()
+        only = copies.only_here(name)
+    except ValueError:
+        return [f"The volume copies could not be read again, so Longhorn's copy records of {name} were kept. "
+                f"Open Host cleanup on the Cluster page to finish."], True
+    records, log = copies.records(name), []
+    kept = _of_volumes(records, {*lost, *only})
+    dropped, refused = _delete_records([r for r in records if r not in kept])
+    if dropped:
+        log.append(f"Deleted {_plural(dropped, 'volume copy record')}. "
+                   f"Longhorn rebuilds those volumes from their remaining copies.")
+    if kept:
+        volumes = _volume_names(kept)
+        log.append(f"Kept the copy records of {_plural(len(volumes), 'volume')} with no healthy copy on another host "
+                   f"({', '.join(volumes)}), so Longhorn still knows where that data is. Longhorn keeps its record "
+                   f"of {name} until {_until_safe(volumes)}.")
+    if refused:
+        log.append(f"Longhorn did not delete the copy records of {', '.join(_volume_names(r for r, _ in refused))}, "
+                   f"so they were kept. Open Host cleanup on the Cluster page to check them. "
+                   f"Longhorn said: {refused[0][1]}")
+    return log, bool(kept or refused)
 
 
 def _machines():
@@ -758,11 +915,24 @@ def cleanup_report():
         if orphaned or (deleting and node_ref not in names):
             stale_machines.append({"name": machine["metadata"]["name"], "node": node_ref, "phase": phase,
                                    "stuck": deleting, "created": machine["metadata"].get("creationTimestamp", "")})
-    lh_nodes = _list("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/nodes")
-    by_volume, by_node = _replicas_by_node()
-    stale_longhorn = [{"name": n["metadata"]["name"], "replicas": len(by_node.get(n["metadata"]["name"], ())),
-                       "only_copies": _only_here(n["metadata"]["name"], by_volume, by_node)}
-                      for n in lh_nodes if n["metadata"]["name"] not in names]
+    # Unread is said: it is neither "nothing is left" nor "safe to delete" (#1862).
+    stale_longhorn, longhorn_unread = [], ""
+    try:
+        gone = [n["metadata"]["name"] for n in KUBE.items("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/nodes",
+                                                          optional_group="longhorn.io", read=kget)
+                if n["metadata"]["name"] not in names]
+        copies = _read_copies(nodes) if gone else None
+        for name in gone:
+            try:
+                only = copies.only_here(name)
+            except ValueError as error:     # this host only: the others keep their rows
+                longhorn_unread = longhorn_unread or str(error)
+                continue
+            stale_longhorn.append({"name": name, "replicas": len(copies.volumes(name)), "only_copies": only,
+                                   "why": " ".join(f"{v}: {copies.why(v, name)}" for v in only)})
+    except Exception as error:
+        stale_longhorn = []
+        longhorn_unread = str(error) if isinstance(error, ValueError) else "Longhorn's records of removed hosts could not be read. Try again."
     passwords = []
     for secret in _list("/api/v1/namespaces/kube-system/secrets"):
         match = PASSWORD_SECRET.match(secret["metadata"]["name"])
@@ -790,6 +960,7 @@ def cleanup_report():
                    for a in _list("/apis/storage.k8s.io/v1/volumeattachments")
                    if (a.get("spec") or {}).get("nodeName") and a["spec"]["nodeName"] not in names]
     return {"dead_nodes": dead, "stale_machines": stale_machines, "stale_longhorn": stale_longhorn,
+            "longhorn_unread": longhorn_unread,
             "passwords": passwords, "pinned_volumes": pinned_volumes, "pinned_workloads": pinned_workloads,
             "attachments": attachments}
 
@@ -842,25 +1013,27 @@ def cleanup(kind, name, force=False):
             _unstick_machine(name)
         return {"ok": True, "message": f"Deleted leftover machine {name}"}
     if kind == "longhorn":
-        stale = {n["name"]: n for n in cleanup_report()["stale_longhorn"]}
-        if name not in stale:
-            raise ValueError("that Longhorn node still has a Kubernetes node")
+        report = cleanup_report()
+        if name not in {n["name"] for n in report["stale_longhorn"]}:
+            raise ValueError(report["longhorn_unread"] or "that Longhorn node still has a Kubernetes node")
         path = f"/apis/longhorn.io/v1beta2/namespaces/longhorn-system/nodes/{name}"
-        only = set(stale[name]["only_copies"])
-        if stale[name]["replicas"]:
+        copies = _read_copies()
+        only, held = copies.only_here(name), len(copies.volumes(name))
+        if held:
             if not force:
-                raise ValueError(f"Longhorn still lists {stale[name]['replicas']} volume cop{'y' if stale[name]['replicas'] == 1 else 'ies'} on {name}. "
+                raise ValueError(f"Longhorn still lists {held} volume cop{'y' if held == 1 else 'ies'} on {name}. "
                                  f"Let them rebuild on other hosts, or force it if the host is gone for good.")
-            # The record of a volume's only copy is never forced away: it is where that data is.
-            for replica in _list("/apis/longhorn.io/v1beta2/namespaces/longhorn-system/replicas"):
-                spec = replica.get("spec") or {}
-                if spec.get("nodeID") == name and spec.get("volumeName") not in only:
-                    _force_delete(f"/apis/longhorn.io/v1beta2/namespaces/longhorn-system/replicas/"
-                                  f"{replica['metadata']['name']}")
+            # The record of a volume with no healthy copy elsewhere is never forced away: it is where that data is.
+            records = copies.records(name)
+            kept = _of_volumes(records, only)
+            _, refused = _delete_records([r for r in records if r not in kept])
+            if refused:
+                raise ValueError(f"Longhorn did not delete every copy record on {name}, so the rest are kept. "
+                                 f"Not deleted: {', '.join(_volume_names(r for r, _ in refused))}. "
+                                 f"Longhorn said: {refused[0][1]}")
         if only:
-            return {"ok": True, "message": f"Kept Longhorn's record of {name}: it holds the only copy of "
-                                           f"{', '.join(sorted(only))}. It goes once "
-                                           f"{'that volume is' if len(only) == 1 else 'those volumes are'} restored from a backup or deleted."}
+            return {"ok": True, "message": f"Kept Longhorn's record of {name}: no other host has a healthy copy of "
+                                           f"{', '.join(only)}. It goes once {_until_safe(only)}."}
         # Longhorn refuses to delete a node that still allows scheduling.
         ksend("PATCH", path, {"spec": {"allowScheduling": False}}, "application/merge-patch+json")
         ksend("DELETE", path)

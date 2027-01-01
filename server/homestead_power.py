@@ -104,11 +104,15 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
     # copies are stopped, not lost, so they count; hosts are checked below.
     whole = WHOLE.judge(engines, detached_ok=True, volumes=volumes or ())
     by_volume = {}
+    survivors = {}
     for row in replicas or []:
         spec, status = row.get("spec") or {}, row.get("status") or {}
         name = spec.get("volumeName")
         if name:
-            by_volume.setdefault(name, []).append((spec.get("nodeID"), whole(row)))
+            host, complete = spec.get("nodeID"), whole(row)
+            by_volume.setdefault(name, []).append((host, complete))
+            if complete and host != node and host in ready_hosts:
+                survivors.setdefault(name, set()).add((host, spec.get("diskID")))
             if status.get("currentState") == "running":
                 attached.add(name)
     volume_obj = {row.get("metadata", {}).get("name"): row for row in volumes or []}
@@ -209,6 +213,17 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
                 else:
                     soft.append(f"{v['claim']}: this host holds its only complete copy. Longhorn will not let the host drain "
                                 "until another copy is rebuilt, so review again then.")
+    storage_nodes = []
+    if volumes:
+        # Recheck even if the local copy disappeared as part of the drain.
+        exposed = [v for v in affected if v["risk"] == "single-copy" and not v["detached"]
+                   and (v["healthy_here"] or (after_drain and v["name"] in volume_names))]
+        try:
+            storage_nodes = _items(f"{LH}/nodes", absent_ok=True) or []
+        except Exception:
+            if exposed:
+                soft.append("Could not check disk space for the remaining volume copies. Check storage and review again.")
+        soft.extend(LHCAP.restart_pressure(exposed, survivors, storage_nodes))
     if maintain:
         soft = [why.replace(", or restart without draining (Force)", "") for why in soft]
     boot_id = ((node_obj.get("status") or {}).get("nodeInfo") or {}).get("bootID", "")
@@ -255,7 +270,7 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
     if not maintain and volumes is not None:
         # Said, never a block: a drained restart detaches them cleanly.
         try:
-            lone = LHCAP.salvage_blocked(volumes, replicas, _items(f"{LH}/nodes", absent_ok=True) or [], LHCAP._own_claims())
+            lone = LHCAP.salvage_blocked(volumes, replicas, storage_nodes, LHCAP._own_claims())
             unclean = LHCAP.unclean_restart_warning(lone, node)
         except Exception:
             unclean = ""   # the alert says it too

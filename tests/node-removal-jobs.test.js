@@ -131,8 +131,28 @@ test("A Longhorn record kept for an only copy is shown as kept on purpose, with 
   const report = { dead_nodes: [], stale_machines: [], passwords: [],
     stale_longhorn: [{ name: "node3", replicas: 1, only_copies: ["pvc-only"] }, { name: "node4", replicas: 2, only_copies: [] }] };
   const [kept, rebuilt] = t.c.cleanupRows(report, false);
-  assert.match(kept, /It holds the only copy of pvc-only, so its record is kept on purpose/);
+  assert.match(kept, /No other host has a healthy copy of pvc-only, so this record is kept on purpose/);
   assert.match(kept, /restored from a backup or deleted/);
   assert.doesNotMatch(kept, /Force|clusterCleanup|rebuilt/);
   assert.match(rebuilt, /clusterCleanup\('longhorn'.*Force/s);
+});
+
+/* #1862: the review says why a copy on another host does not count. */
+test("The review names why another copy does not count, and does not say that no data is lost", async () => {
+  const t = setup({ ...plan([]), lost_volumes: ["pvc-1"], lost_detail: [{ volume: "pvc-1", namespace: "lab", claim: "cache", users: [],
+    why: "The copy on <node1> is still being rebuilt." }] });
+  await t.c.window.nodeRemoval("node3");
+  assert.match(t.body.innerHTML, /1 volume with no healthy copy on another host/);
+  assert.match(t.body.innerHTML, /The copy on &lt;node1&gt; is still being rebuilt\./);
+  assert.doesNotMatch(t.body.innerHTML, /No data is lost/);
+  assert.equal(t.controls.rm_go.disabled, true, "not until the loss is accepted");
+});
+
+test("Longhorn records that could not be read are said, not left out", () => {
+  const t = setup();
+  const rows = t.c.cleanupRows({ dead_nodes: [], stale_machines: [], passwords: [], stale_longhorn: [],
+    longhorn_unread: "Longhorn's records of removed hosts could not be read. Try again." }, false);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0], /could not be read/);
+  assert.doesNotMatch(rows[0], /clusterCleanup/);
 });

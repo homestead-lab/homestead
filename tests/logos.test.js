@@ -10,6 +10,24 @@ vm.createContext(ctx);
 vm.runInContext(fs.readFileSync("web/js/ui.js", "utf8"), ctx);
 vm.runInContext(fs.readFileSync("web/js/logos.js", "utf8"), ctx);
 
+test("Remove logo follows the chosen cluster when two apps have the same name", () => {
+  const c = {esc, window: {}, STATE: {data: {wl: [
+    {ns:"lab", name:"app", site:{id:"a"}, has_logo:false},
+    {ns:"lab", name:"app", site:{id:"b"}, has_logo:true},
+  ]}}, UI:{button:label=>label}, fleetTarget:()=>"b"};
+  c.window=c;
+  c.fleetAll=()=>true;
+  vm.createContext(c);
+  vm.runInContext(fs.readFileSync("web/js/logos.js", "utf8"),c);
+  let remove;
+  c.logoDialog=(name,lead,button)=>{remove=button;};
+  c.wlLogo("lab","app");
+  assert.equal(remove,"Remove logo");
+  c.fleetTarget=()=>"a";
+  c.wlLogo("lab","app");
+  assert.equal(remove,"");
+});
+
 test("tiles escape names from the catalogue and mark the image match", () => {
   const html = vm.runInContext(`logoTilesHtml([{ name: '<img src=x onerror=alert(1)>', icon: 'https://example.com/a.png', match: 'image' },
     { name: 'Other', icon: 'https://example.com/b.png', match: 'name' }], 0, 'logoPick')`, ctx);

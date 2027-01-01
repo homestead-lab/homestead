@@ -54,7 +54,7 @@ function volumeProblem(x) {
   }
   if (x.rebuild?.error) return { tone: "bad", chip: "Rebuild failed", word: "could not rebuild a copy", note: "A rebuild failed.", line: reasonSentence(x.rebuild.error) };
   const short = x.copies_short, missing = n => `${n} cop${n === 1 ? "y is" : "ies are"} missing.`;
-  if (short && !short.whole) return { tone: "bad", chip: "No whole copy", word: "has no whole copy", note: "No whole copy is left.", line: "No complete copy is left, so Longhorn cannot rebuild it." };
+  if (short && !short.whole) return { tone: "bad", chip: "Recovery needed", word: "needs recovery", note: "No usable copy confirmed.", line: "Longhorn cannot confirm a usable copy. Keep the existing copies and check disk space before restoring a backup." };
   if (x.state === "attached" && x.robustness === "faulted") return { tone: "bad", chip: "Faulted", word: "is faulted", note: "Longhorn cannot read or write it.", line: reasonSentence(x.health_reason) || "Longhorn cannot read or write it." };
   if (x.state === "attached" && x.robustness === "degraded" && !x.rebuild) {
     if (waiting) return {tone:"warn", chip:"Waiting to rebuild", word:"is waiting for a copy",
@@ -249,8 +249,9 @@ function volumeSnapshotsTab(name) {
   const x = volumeByName(name);
   if (!x) return "";
   const vol = jsq(x.name), label = volumeTitle(x);
+  const space = STATE.view === "space";
   return detailsSlot(detailsData("protect", volumeProtectRead(x)), ({ snaps, backups }) =>
-    UI.section(`Snapshots (${snaps.length})`, snapshotTimeline(snaps, x.name, label))
+    snapshotTimeline(snaps, x.name, label, space)
     + UI.section(Array.isArray(backups) ? `Backups (${backups.length})` : "Backups", Array.isArray(backups) ? volumeBackupList(backups, x.name, label)
       : UI.callout("warn", "This volume's backups could not be read", esc(backups.unread)))
     + `<div class="details-foot">${actionBar([

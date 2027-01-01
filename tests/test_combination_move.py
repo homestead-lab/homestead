@@ -73,6 +73,29 @@ class MoveTests(Store):
             OPS._finish(found, "succeeded", 100, "Observed the installed version")
             txn.save()
 
+    def test_scheduled_move_uses_signed_step_and_waits_for_the_window(self):
+        window = self.enterContext(patch.object(M.AUTO, "open_now", return_value=True))
+        self.enterContext(patch.object(ROLL, "DATA_DIR", POLICY.DATA_DIR))
+        body = {"target_id": self.target["id"]}
+        with self.assertRaisesRegex(ValueError, "intermediate"):
+            M.preview(body, automatic="policy")
+        self.assertFalse(OPS.stored())
+        self.live["parts"]["kube-vip"] = self.target["parts"]["kube-vip"]
+        plan = M.preview(body, automatic="policy")
+        self.assertFalse(plan["untested"])
+        ident = plan["id"]
+        M.start(dict(id=ident, checksum=plan["checksum"], confirm=True))
+        window.return_value = False
+        self.assertEqual(M.AUTO.WAIT, self.next(ident)["message"])
+        self.assertFalse(self.submitted)
+        window.return_value = True
+        active = self.next(ident)
+        self.assertEqual("waiting", active["phase"], active)
+        window.return_value = False
+        self.settle(active["child"], plan["steps"][0])
+        self.assertEqual("succeeded", self.next(ident)["status"])
+        self.assertEqual(1, len(self.submitted))
+
     def test_reviewed_exception_is_private_and_each_change_has_its_own_durable_job_and_health_gate(self):
         retire = self.enterContext(patch.object(ALERTS, "retire_cluster_update"))
         draft = self.review()
@@ -372,6 +395,10 @@ class MoveTests(Store):
         self.enterContext(patch.object(ROLL, "_nodes", return_value={
             n: {"status":{"conditions":[{"type":"Ready","status":"True"}]}} for n in self.hosts}))
         self.enterContext(patch.object(ROLL, "_rebalancing", return_value=False))
+        # The rollout now reads live Longhorn volumes before it starts a host.
+        self.enterContext(patch.object(ROLL, "kget", side_effect={
+            ROLL.SHARE_HEALTH.LH + "volumes": {"items": []},
+        }.__getitem__))
         def announce(run):
             return OPS.start("os-rollout", ROLL.title(run), {"kind":"Node", "name":run["nodes"][0]},
                              "/nodes", dict(rollout=run["id"], **run["move"]))
@@ -745,6 +772,23 @@ class MoveTests(Store):
                 txn.save()
         self.chart["metadata"]["labels"]["homestead.io/managed"] = "true"
         return data, {"id": ident}
+
+    def test_a_kubernetes_step_waits_for_a_disk_change_and_then_starts_by_itself(self):
+        from fakes import disk_change
+        data, body = self.controller_plan()
+        draft = self.review()
+        self.call("start", body)
+        COMPONENTS._helmchart.side_effect = lambda name: data[self.chart_path] if name == COMPONENTS.SUC_CHART else None
+        with disk_change.running():
+            started = self.next(body["id"])
+            self.assertEqual("waiting", started["phase"], "the CDI step disturbs no drive")
+            self.settle(started["child"], draft["steps"][0])
+            self.next(body["id"])
+            held = self.next(body["id"])
+            self.assertEqual(("ready", "Setting up /dev/sdb is running on node-1. Start this when it has finished."),
+                             (held["phase"], held["message"]))
+        state = self.next(body["id"])
+        self.assertEqual("waiting", state["phase"], state["message"])
 
     def test_dev46_controller_review_continues_after_cdi_on_a_new_release(self):
         _, request = self.controller_pause()
@@ -1252,6 +1296,16 @@ class MoveTests(Store):
         self.assertIn("Conditional", state["message"])
         self.assertEqual(POLICY.POLICIES["validated"], POLICY.settings())
         self.assertFalse(M.COMBINATIONS.rows(POLICY.combination_catalog()))
+
+    def test_a_move_is_reviewed_from_the_signed_list_when_the_built_in_one_is_newer_or_the_same(self):
+        unsigned = {k: v for k, v in self.answer.items() if k != "signature"}
+        for name, built_in in (("same", unsigned), ("newer", newer("2026-12-08T00:00:00Z"))):
+            with self.subTest(name), patch.object(POLICY.BUNDLED, "LIST", built_in):
+                self.assertEqual(self.target, self.review()["target_pin"])
+        with patch.object(POLICY.BUNDLED, "LIST", newer("2026-12-08T00:00:00Z", platform_addons={
+                "multus": [{"version": self.target["parts"]["multus"], "status": "bad"}]})):
+            with self.assertRaises(ValueError):
+                self.review()
 
     def test_managed_move_does_not_accept_the_storage_modes_native_confirmation(self):
         self.live["parts"]["longhorn"] = "v1.12.0"

@@ -32,8 +32,10 @@ def _macvtap():
 
 
 def _multus():
+    """(ready, what could not be read or "")."""
     import homestead_multus as MULTUS
-    return MULTUS.inspect(STATE.kget)["ready"]
+    state = MULTUS.inspect(STATE.kget)
+    return state["ready"], "Homestead could not read whether Multus is ready. Try again in a moment." if state["unread"] else ""
 
 
 def host_interfaces(probes):
@@ -60,14 +62,20 @@ def host_interfaces(probes):
 
 def vm_network_options(probes=None):
     """Where a LAN network can be made: Harvester's cluster networks, or
-    elsewhere the hosts' interfaces (and whether Multus is there to use them)."""
+    elsewhere the hosts' interfaces (and whether Multus is there to use them).
+    unread says what could not be read: no network is made on that."""
     try:
         items = STATE.kget(CLUSTER_NETWORKS).get("items", [])
-    except Exception:
-        return {"harvester": False, "cluster_networks": [], "multus": _multus(),
+    except Exception as error:
+        if getattr(error, "code", None) != 404:         # absent is a 404; anything else is not knowing
+            # No interfaces either: on Harvester nobody should be told to move a host into a bridge.
+            return {"harvester": False, "cluster_networks": [], "multus": False,
+                    "unread": "Homestead could not read the cluster networks. Try again in a moment."}
+        multus, unread = _multus()
+        return {"harvester": False, "cluster_networks": [], "multus": multus, "unread": unread,
                 "interfaces": host_interfaces(probes), "multus_help": MULTUS_HELP, "macvtap": _macvtap()}
     names = sorted(item["metadata"]["name"] for item in items)
-    return {"harvester": True, "cluster_networks": names or ["mgmt"], "multus": True}
+    return {"harvester": True, "cluster_networks": names or ["mgmt"], "multus": True, "unread": ""}
 
 
 def _vlan(cfg):
@@ -131,6 +139,8 @@ def _host_network_config(cfg, options, name):
 
 def create_vm_network(cfg):
     options = vm_network_options(cfg.get("_probes"))
+    if options["unread"]:
+        raise ValueError(options["unread"])
     name = STATE._name(cfg.get("name"), "network name")
     namespace = STATE._name(cfg.get("namespace") or "default", "namespace")
     labels, annotations = {}, {}

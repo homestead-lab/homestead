@@ -29,6 +29,8 @@ OWN = "homestead.io/offline-rebuilding-own"
 TICKET = "homestead-rebuild"
 # A fallback attachment that has not made the volume whole by then is let go.
 TICKET_LIMIT = 6 * 3600
+NO_CONFIRMED_COPY = ("Longhorn cannot confirm a usable copy. Keep the existing copies and check disk space "
+                     "and recovery options in Volumes before restoring a backup.")
 _gave_up = {}           # volume -> when a hold on it ran out; tried again a day later
 
 kget = ksend = None
@@ -172,7 +174,7 @@ def rebuild_now(volume):
     if not row:
         raise ValueError("This volume is not a detached volume that is short of copies. Refresh.")
     if not row["whole"]:
-        raise ValueError("This volume has no whole copy to rebuild from. Restore it from a backup instead.")
+        raise ValueError(NO_CONFIRMED_COPY)
     if row["offline"] == "enabled":
         return {"ok": True, "detail": f"Longhorn is handling offline rebuilding for {row['claim']}."}
     _hold(volume, row["hosts"][0])
@@ -246,8 +248,7 @@ def alert_facts(state):
     for row in state.get("short") or []:
         repairing = state.get("enabled") or row.get("rebuilding") or row.get("offline") == "enabled"
         if not row["whole"]:
-            body = ("No whole copy of this detached volume is left, so Longhorn cannot rebuild it. "
-                    "Restore it from a backup if its data is still wanted.")
+            body = NO_CONFIRMED_COPY
         elif repairing:
             body = (f"{row['whole']} of {row['wanted']} copies, on {', '.join(row['hosts'])}. "
                     "It is detached, so Longhorn rebuilds the rest offline. If that host fails first, the data is lost with it.")

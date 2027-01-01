@@ -112,6 +112,40 @@ Networking, installs it. Their chart versions are listed and upgraded under
 A page or form that needs one offers the same install. Harvester has the
 storage, VM and network add-ons built in, so its card shows only the node probe.
 
+## Automatic updates
+
+In **Settings → Updates → Automatic updates**, choose either option or both.
+Both start off. **Save schedule** shows the window and restart policy for confirmation.
+
+- **Security updates** installs security fixes on Ubuntu and Debian hosts with
+  APT and Python APT bindings. Homestead pauses unattended upgrades while this
+  option is on. Kernel and Kubernetes packages stay separate. A package that
+  needs other changes waits for manual review.
+- **Cluster updates** requires **Validated only**. Each component step needs
+  a tested combination. Kernel changes need a signed rolling test for the
+  installed versions. Storage upgrades, temporary downtime, reduced redundancy
+  and untested steps need your review.
+
+If both are on, security updates go first. Homestead uses the existing UTC
+maintenance window for new steps. Work in progress, including a necessary
+restart and health checks, can finish after it closes. Hosts update one at a
+time. Monitoring continues between windows. With a weekly window and 24 hours
+of monitoring, the next host may wait a week. Choose a daily window to finish
+sooner.
+
+Choose **Preview schedule** to see an example on a calendar before saving.
+The numbered bars show the order of host updates in each UTC window. Stripes
+show first-host monitoring. Change **Time per host** to see how a longer
+restart or health check could push the next step to a later window.
+The preview uses your current choices and never starts an update.
+
+**Jobs** shows progress. Review a stopped update before continuing. Turning
+off a schedule prevents new steps and leaves work already started to finish.
+The previous host update policy applies again when you turn off security
+updates. To replace an existing weekly OS schedule, first turn it off in
+**Manage host updates**. The first-host monitoring time is also used for
+manually started host updates.
+
 ## Host updates
 
 **Settings → Updates → Host updates** lists each host's pending packages,
@@ -160,8 +194,17 @@ hosts follow as soon as the first host passes those checks, still one at a time.
 The first host is then checked once, right after its restart, so a problem that
 starts later is not caught. A run keeps the wait it started with. If those
 checks keep passing and no new degraded or critical alert is raised in that
-time, the other hosts follow, one at a time. If a check fails, the run stops and
+time, the other hosts follow, one at a time. A host's waiting security updates
+do not count: new ones are published all the time, and they are what the run
+installs. If a check fails, the run stops and
 the other hosts keep what they run.
+
+During a host OS update, an administrator can open **Jobs**, select the
+running OS update and choose **Skip remaining wait…**. The same action is in
+the OS update dialog. Review which host comes next and whether hosts may
+restart. **Skip wait and continue** checks the first host and alerts again.
+An unfinished storage repair still holds up the update. A problem that appears
+later could affect more hosts. The saved wait for future updates stays the same.
 
 During a managed cluster upgrade, an administrator can open **Jobs**, select
 the running upgrade and choose **Skip remaining wait…** under the first host.
@@ -936,7 +979,9 @@ shutdown, with no person present:
   the rule then keeps the saved limit.
 
 Low battery (`LB`) and a forced shutdown (`FSD`) never start it: a UPS
-usually reports them with a minute or two of battery left.
+usually reports them with a minute or two of battery left. A disk being set up
+or erased when a limit is reached holds the shutdown for 2 minutes at most, and
+not at all when the UPS then reports one of those two.
 
 A shutdown can take up to 30 minutes, all on battery, so the time limit must
 leave the battery enough for it. The Cluster page card shows the countdown,

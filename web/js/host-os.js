@@ -257,10 +257,203 @@ function osUpdatesCheckFollow(running) {
   if (!running) { osUpdatesCheckPoll?.stop(); osUpdatesCheckPoll = null; }
   else if (!osUpdatesCheckPoll || osUpdatesCheckPoll.stopped) osUpdatesCheckPoll = UI.poll(signal => osUpdatesCardPaint(signal), 4000, { later: true, page: true });
 }
-// `signal` is the poll's own read; any other paint starts or ends the poll.
-// A card replaced while the read was on its way (Settings redrawn) drops the
-// answer but keeps the poll: the redraw's own paint has taken over the card,
-// and the next turn reads for the new one. Only no card at all ends it.
+// Illustrate a rolling update in each selected category. No jobs, offers or approvals are created.
+function scheduleWindows(m, now) {
+  if (!m?.days?.length || !/^([01]\d|2[0-3]):[0-5]\d$/.test(m.start) ||
+      !(m.duration_minutes >= 15 && m.duration_minutes <= 1440)) return [];
+  const [h, min] = m.start.split(":").map(Number), slots = [];
+  const start = new Date(now);
+  start.setUTCHours(h, min, 0, 0);
+  for (let offset = -1; offset <= 7 * 12 && slots.length < 12; offset++) {
+    const open = +start + offset * 86400000, close = open + m.duration_minutes * 60000;
+    if (close > now && m.days.includes((new Date(open).getUTCDay() + 6) % 7)) slots.push({open, close});
+  }
+  return slots;
+}
+
+function scheduleExample({maintenance, security, cluster, hours, hosts, now}, minutes) {
+  const slots = scheduleWindows(maintenance, now), events = [];
+  const phases = [security && "security", cluster && "cluster"].filter(Boolean);
+  let cursor = Math.ceil(now / 60000) * 60000, step = 0;
+  for (const kind of phases) {
+    for (let host = 1; host <= hosts; host++) {
+      const slot = slots.find(w => cursor < w.close);
+      if (!slot) return {slots, events, more:true};
+      const start = Math.max(slot.open, cursor);
+      cursor = start + minutes * 60000;
+      events.push({kind, host, step:++step, start, end:cursor});
+      if (host === 1 && hosts > 1) {
+        const end = cursor + hours * 3600000;
+        events.push({kind:"monitor", start:cursor, end, after:start});
+        cursor = end;
+      }
+    }
+  }
+  return {slots:slots.slice(0, phases.length ? slots.findLastIndex(w => w.open < cursor) + 1 : 3), events, more:false};
+}
+
+function scheduleGraph(options, minutes) {
+  const {slots, events, more} = scheduleExample(options, minutes);
+  if (!slots.length) return "<p>Choose the days and times for the maintenance window first.</p>";
+  const day = t => esc(displayDay(new Date(t), {weekday:true, zone:"UTC"}));
+  const clock = t => esc(displayClock(new Date(t), false, "UTC"));
+  const dateTime = t => day(t) + " " + clock(t);
+  const label = {security:"Security", cluster:"Cluster", monitor:"Monitoring"};
+  const colors = Object.keys(label).filter(k => events.some(e => e.kind === k));
+  const key = colors.map(k => `<span class="sc-${k}"><i></i>${label[k]}</span>`).join("");
+  const rows = slots.map(({open, close}, index) => {
+    const relativeTime = t => {
+      const days = Math.floor(t / 86400000) - Math.floor(open / 86400000);
+      return clock(t) + (days ? ` (+${days} day${days > 1 ? "s" : ""})` : "");
+    };
+    const pct = t => Math.max(0, Math.min(100, 100 * (t - open) / (close - open)));
+    const visible = events.filter(e => e.end > open && e.start < close);
+    const bars = visible.map(e => {
+      const width = pct(e.end) - pct(e.start);
+      const text = e.kind === "monitor" ? (width >= 45 ? "Monitoring" : "") : width >= 9 ? e.step : "";
+      return `<span class="sc-bar sc-${e.kind}" style="left:${pct(e.start)}%;width:${width}%">${text}</span>`;
+    }).join("");
+    const entries = events.filter(e => e.kind === "monitor"
+      ? (e.after >= open && e.after < close) || (e.start < close && e.end > open)
+      : e.end > open && e.start < close);
+    const lines = entries.map(e => {
+      if (e.kind === "monitor") return `<li class="sc-monitor"><i></i><span>${e.start < open ? "Monitoring continues" : "Monitor host 1 for " + options.hours + (options.hours === 1 ? " hour" : " hours")} · until ${dateTime(e.end)}</span></li>`;
+      const continued = e.start < open, start = Math.max(e.start, open);
+      return `<li class="sc-${e.kind}"><b>${e.step}</b><span>${label[e.kind]} · Host ${e.host}${continued ? " continues" : ""}</span><time>${clock(start)}–${relativeTime(e.end)}</time>${e.end > close ? "<small>Finishes after the window closes</small>" : ""}</li>`;
+    }).join("");
+    const range = clock(open) + "–" + relativeTime(close);
+    const gap = index ? (open - slots[index-1].open) / 86400000 : 0;
+    return `<section class="sc-row">
+      <div class="sc-date"><strong>${day(open)}</strong><span>${range}</span>${open <= options.now ? "<em>Open now</em>" : gap > 1 ? `<em>${gap} days later</em>` : ""}</div>
+      <div class="sc-lane"><div class="sc-track" aria-hidden="true">${bars}</div><ol>${lines || "<li>No update scheduled</li>"}</ol></div>
+    </section>`;
+  }).join("");
+  return `<div class="sc-key"><strong>Maintenance windows · UTC</strong>${key}</div><div class="sc-days">${rows}</div>` +
+    (more ? "<p>Showing the first 12 windows. Remaining hosts follow in order.</p>" : "");
+}
+
+function schedulePreviewHtml(options) {
+  const {security, cluster, hosts, hours} = options;
+  const title = security && cluster ? "Security → Cluster" : security ? "Security updates" : cluster ? "Cluster updates" : "Automatic updates are off";
+  const duration = `<label>Time per host <select class="sc-duration">${[10,20,30,45,60].map(n => `<option value="${n}" ${n === 20 ? "selected" : ""}>${n} min</option>`).join("")}</select></label>`;
+  return `<div class="sc-preview">
+    <div class="sc-heading"><div><strong>${title}</strong><div>${security || cluster ? `Example · ${hosts} host${hosts === 1 ? "" : "s"}${hosts > 1 ? ` · ${hours} h monitoring` : ""}` : "Choose an update type to see the order."}</div></div>${security || cluster ? duration : ""}</div>
+    ${options.caution ? `<p class="sc-warning">${esc(options.caution)}</p>` : ""}
+    <div class="sc-graph" aria-live="polite">${scheduleGraph(options, 20)}</div>
+    ${security || cluster ? `<p>Each step includes any restart and health checks. ${hosts > 1 ? "Monitoring continues between windows. " : ""}Actual times depend on available updates and recovery.</p>` : ""}
+  </div>`;
+}
+
+function bindSchedulePreview(root, options) {
+  root.querySelector(".sc-duration")?.addEventListener("change", event => {
+    root.querySelector(".sc-graph").innerHTML = scheduleGraph(options, Number(event.target.value));
+  });
+}
+
+window.previewAutomaticSchedule = () => {
+  const card = $("#automaticUpdates");
+  const options = {security:$("#automatic_security").checked, cluster:$("#automatic_cluster").checked,
+    hours:+$("#automaticHours").value, hosts:card.previewHosts, now:Date.now(),
+    maintenance:STATE.data.appSettings?.updates?.maintenance,
+    caution:card.previewWarning || (card.dataset.editing ? "Previewing unsaved changes." : "")};
+  modal("Schedule preview", UI.dialog({shape:"info", body:schedulePreviewHtml(options)}), true);
+  window.__modalGuard = () => ""; // Time per host is an illustration only. No edits to save here.
+  bindSchedulePreview($("#mbody"), options);
+};
+
+function automaticWindow(m, now = new Date()) {
+  const first = scheduleWindows(m, +now)[0];
+  if (!first) return "Check the maintenance window.";
+  return first.open <= now ? "Window open · Updates can start now." :
+    "Next window · " + fmtDayKey(new Date(first.open).toISOString().slice(0, 10)) + " at " + m.start + " UTC";
+}
+
+function automaticUpdatesPaint(report) {
+  const card = $("#automaticUpdates");
+  if (!card) return;
+  if (report?.hosts) card.previewHosts = Object.keys(report.hosts).length;
+  card.previewHosts ||= 3;
+  if (card.dataset.editing && report?.automatic) {
+    card.osConfig = report.settings;
+    automaticUpdatesSummary();
+    return;
+  }
+  card.hidden = !report?.applies || !report?.automatic;
+  if (card.hidden) return;
+  const saved = report.automatic, hours = report.settings.soak_h || 24;
+  const admin = can("admin"), flag = key => `<label class="toggle"><input type="checkbox" role="switch" id="automatic_${key}" ${saved[key] ? "checked" : ""} ${admin ? "" : "disabled"} onchange="automaticUpdatesSummary()"><span></span></label>`;
+  card.savedSchedule = saved;
+  card.osConfig = report.settings;
+  card.innerHTML = UI.moduleHeader("Automatic updates", "Choose what Homestead can install without asking each time.",
+    UI.button("Preview schedule", "previewAutomaticSchedule()", {id:"previewAutomatic"})) +
+    `<div class="srows">
+      ${settingRow("Security updates", "Install security fixes on Ubuntu and Debian. Kernel changes follow the cluster update setting.", flag("security"))}
+      ${settingRow("Cluster updates", "Install tested kernel and platform updates. Changes that need an exception wait for review.", flag("cluster"))}
+      ${settingRow("Maintenance window", '<span id="automaticWindow"></span>', admin ? UI.button("Change", "updateWindowEdit()") : "")}
+      ${settingRow("Monitor first host", "Restart one host at a time when needed. Check health after each step.",
+        `<select id="automaticHours" onchange="automaticUpdatesSummary()" ${admin ? "" : "disabled"}>${[1,6,12,24,48].map(n => `<option value="${n}" ${n === hours ? "selected" : ""}>${n} hour${n === 1 ? "" : "s"}</option>`).join("")}</select>`)}
+    </div><div id="automaticPlan" role="status" class="ui-stack"></div>
+    <div id="automaticSave" hidden>${UI.actions(UI.button("Discard", "discardAutomaticUpdates()") + UI.button("Save schedule", "saveAutomaticUpdates(this)", {kind:"pri", id:"saveAutomatic"}))}</div>`;
+  automaticUpdatesSummary();
+}
+
+window.automaticUpdatesSummary = () => {
+  const card = $("#automaticUpdates");
+  if (!card?.savedSchedule || !$("#automaticPlan")) return;
+  const saved = card.savedSchedule, config = card.osConfig;
+  const security = $("#automatic_security").checked, cluster = $("#automatic_cluster").checked, active = security || cluster;
+  const hours = +$("#automaticHours").value, m = STATE.data.appSettings?.updates?.maintenance;
+  const changed = security !== saved.security || cluster !== saved.cluster || (active && hours !== (config.soak_h || 24));
+  if (changed) card.dataset.editing = "1";
+  else delete card.dataset.editing;
+  $("#automaticHours").disabled = !active || !can("admin");
+  $("#automaticWindow").textContent = updateWindowText(m);
+  const title = security && cluster ? "Security first, then cluster updates" : security ? "Security updates only" : cluster ? "Tested cluster updates only" : "Automatic updates are off";
+  const detail = !active ? "Existing app and host schedules stay the same." :
+    `<div>${esc(automaticWindow(m))}</div><div>${m?.days?.length === 1 && hours * 60 >= m.duration_minutes
+      ? "The next host may wait a week. Choose a daily window to finish sooner."
+      : "When the window closes, Homestead finishes the current step and waits for the next window."}</div>`;
+  const blocked = active && (config.schedule?.enabled || config.reboot === "never");
+  const strategy = cluster && STATE.data.validated?.settings?.platform === "custom";
+  const reason = config.schedule?.enabled ? "Turn off the weekly OS schedule first so the two schedules cannot overlap." : "Allow restarts when needed in Host updates first.";
+  card.previewWarning = strategy ? "Choose Validated only before scheduling cluster updates." : blocked ? reason : "";
+  $("#automaticPlan").innerHTML = (strategy ? UI.callout("warn", "Automatic cluster updates need Validated only",
+    "Change the cluster upgrade strategy or turn off automatic cluster updates.") + UI.button("Review strategy", "document.getElementById('validatedVersionsCard').scrollIntoView({block:'center'})") :
+    blocked ? UI.callout("warn", "Check host settings", reason) + UI.button("Manage host updates", "osUpdates()") :
+    UI.callout("info", title, detail)) +
+    (!changed && active && saved.message ? UI.callout(saved.attention ? "warn" : "info", saved.attention ? "Review updates" : "Last check", esc(saved.message)) : "");
+  $("#automaticSave").hidden = !can("admin") || !changed;
+  if ($("#saveAutomatic")) $("#saveAutomatic").disabled = !!(blocked || strategy);
+};
+
+window.discardAutomaticUpdates = () => {
+  const card = $("#automaticUpdates");
+  delete card.dataset.editing;
+  automaticUpdatesPaint({applies:true, automatic:card.savedSchedule, settings:card.osConfig});
+};
+
+window.saveAutomaticUpdates = async button => {
+  const card = $("#automaticUpdates"), s = card.savedSchedule;
+  const body = {security:$("#automatic_security").checked, cluster:$("#automatic_cluster").checked, soak_h:+$("#automaticHours").value,
+    revision:s.revision, maintenance:STATE.data.appSettings?.updates?.maintenance || null, confirm:true};
+  const choices = [body.security && "security fixes", body.cluster && "tested cluster updates"].filter(Boolean);
+  const note = body.security ? "Homestead will manage security fixes and pause each host’s automatic installer." :
+    (s.security ? "The previous host update policy will apply again." : "");
+  const title = choices.length ? `Schedule ${choices.join(" and ")}?` : "Turn off automatic updates?";
+  const detail = choices.length ? `${updateWindowText(body.maintenance)}\n\nHosts can restart one at a time. Homestead monitors the first host for ${body.soak_h} hour${body.soak_h === 1 ? "" : "s"}, including during manual host updates.\n\nIf a check fails or an app must stop, review the update in Jobs.` :
+    "A step already in progress can finish. No new automatic updates will start.";
+  if (!await ask([detail, note].filter(Boolean).join("\n\n"), {title:title, ok:"Save schedule"})) return;
+  button.disabled = true;
+  try {
+    const result = await api("/api/os-updates/automatic", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    delete card.dataset.editing;
+    automaticUpdatesPaint({applies:true, automatic:result.automatic, settings:{...card.osConfig, soak_h:choices.length ? body.soak_h : card.osConfig.soak_h}});
+    toast("Automatic updates saved", "ok");
+    osUpdatesCardPaint();
+  } catch (error) { button.disabled = false; toast(error.message, "bad"); }
+};
+
+// A replaced card drops an in-flight response and leaves polling to its successor.
 window.osUpdatesCardPaint = async signal => {
   const card = $("#settingsHostUpdates");
   if (!card) return false;
@@ -275,6 +468,7 @@ window.osUpdatesCardPaint = async signal => {
       if (STATE.data.components && $("#settingsComponents")) $("#settingsComponents").outerHTML = componentsCard(STATE.data.components, true);
     }
     if (!signal) osUpdatesCheckFollow(following);
+    automaticUpdatesPaint(r);
     if (!r.applies) { card.innerHTML = header("") + osUpdatesUnavailableHtml(); return false; }
     const s = r.settings || {}, schedule = s.schedule || {};
     const run = r.rollout?.status === "running" ? r.rollout : null;
@@ -282,12 +476,13 @@ window.osUpdatesCardPaint = async signal => {
     const days = OSU_DAYS.filter(([id]) => (schedule.days || []).includes(id)).map(([, label]) => label).join(", ");
     const windowText = schedule.enabled ? `${days} at ${String(schedule.hour ?? 0).padStart(2, "0")}:00 ${schedule.tz || ""}` : "Weekly window off";
     const check = r.checking || {};
-    const manual = s.manage === "homestead" && schedule.enabled === false;
+    const manual = !r.automatic?.security && s.manage === "homestead" && schedule.enabled === false;
     const needsReview = manual && !run && !check.running && Object.values(r.hosts || {}).some(h => h.security > 0 && !h.upgrading);
     const moving = needsReview && typeof currentCombinationMove === "function" && currentCombinationMove();
     const action = can("admin") ? "Open Manage host updates to review packages or set a weekly window."
       : "Ask an administrator to review the waiting packages.";
-    card.innerHTML = header(`${can("admin")
+    // Written only when the markup changed, so a button someone is on keeps focus while a check runs.
+    paintPart(card, header(`${can("admin")
       ? UI.button(check.running ? "Checking hosts…" : "Check now", "osUpdatesCheckAll()", { icon: check.running ? "" : "refresh", id: "osuCheckAll", attrs: `data-need="admin"${check.running ? " disabled" : ""}` })
       : UI.button("Reload", "osUpdatesCardPaint()")}${can("admin")
       ? UI.button("Manage host updates", "osUpdates()", { attrs: 'data-need="admin"' }) : UI.chip("admin managed")}`) +
@@ -301,14 +496,15 @@ window.osUpdatesCardPaint = async signal => {
         ${check.running ? UI.progress(Math.round(check.done.length * 100 / Math.max(1, check.hosts.length)),
           { label: "Reading every host again", detail: `${check.done.length} of ${check.hosts.length} · Each host refreshes its package lists first.` }) : ""}
         ${osUpdatesHostsHtml(r)}
-        <p class="dim small">${manual ? "Homestead installs packages only when you start a host update."
+        <p class="dim small">${r.automatic?.security ? "Homestead installs security fixes in the maintenance window." : manual ? "Homestead installs packages only when you start a host update."
           : (s.manage === "homestead" ? "Managed by Homestead" : "Each host controls its own automatic updates") + " · " + esc(windowText) + "."}
           ${s.reboot === "never" ? "Homestead leaves restarts to you." : "Homestead restarts a host only if required and safety checks pass."}</p>
-      </div>`;
+      </div>`);
     if (window.applyRole) applyRole();
     return following ? undefined : false;
   } catch (e) {
     if (UI.pollCancelled(signal) || $("#settingsHostUpdates") !== card) return UI.pollCancelled(signal) || !$("#settingsHostUpdates") ? false : undefined;
+    automaticUpdatesPaint(null);
     osUpdatesCheckFollow(false);
     if (typeof componentsCard === "function") {
       STATE.data.kernelUpdates = null;
@@ -348,11 +544,12 @@ window.osUpdates = async (child = false) => {
     <div id="osu_status">${osUpdatesStatusHtml(r)}</div>
     <div id="osu_hosts">${osUpdatesHostsHtml(r, true)}</div>
     ${UI.section("Settings", `
+      ${r.automatic?.security ? UI.callout("info", "Security updates are scheduled", "Homestead pauses automatic updates on each host. The installer setting below applies again when the security schedule is off.") : ""}
       <div class="f"><label>Who installs updates ${tip("Ubuntu's unattended-upgrades installs security updates on each host automatically, and with Automatic-Reboot it restarts the host without draining it. Homestead pauses it only while it updates hosts itself. If Homestead is chosen, it turns unattended-upgrades off on every host and installs updates itself, one host at a time, with its review and drain before each restart.")}</label>
         <select id="osu_manage">
           <option value="ubuntu" ${s.manage === "ubuntu" ? "selected" : ""}>Each host automatically (Ubuntu's automatic updates)</option>
           <option value="homestead" ${s.manage === "homestead" ? "selected" : ""}>Homestead, one host at a time</option></select></div>
-      <label class="switch"><input type="checkbox" id="osu_on" ${s.schedule.enabled ? "checked" : ""} onchange="osUpdatesWindow()"> <span>A weekly window</span></label>
+      <label class="switch"><input type="checkbox" id="osu_on" ${s.schedule.enabled ? "checked" : ""} ${r.automatic?.cluster || r.automatic?.security ? "disabled" : ""} onchange="osUpdatesWindow()"> <span>Weekly schedule for all OS updates</span></label>
       <div id="osu_window" ${s.schedule.enabled ? "" : "hidden"}>
         <div class="osu-days">${OSU_DAYS.map(([id, label]) => `<label class="check"><input type="checkbox" value="${id}" ${s.schedule.days.includes(id) ? "checked" : ""}> ${label}</label>`).join("")}</div>
         <div class="f"><label>Starting at (${esc(tz)})</label><select id="osu_hour">${Array.from({ length: 24 }, (_, h) =>
@@ -393,6 +590,7 @@ function osUpdatesStatusHtml(r) {
   const results = rollout => (rollout.results || []).map(x => `<li><b>${esc(x.node)}</b> · ${esc(x.note)}</li>`).join("");
   if (run) return `${UI.progress(Math.round((run.index || 0) * 100 / Math.max(1, run.nodes.length)),
       { label: run.nodes.length === 1 ? `Updating ${run.nodes[0]}` : `Updating ${osuHosts(run.nodes.length)}, one at a time`, detail: run.message || "" })}
+    ${run.os_monitoring ? osMonitoringAction(run.os_monitoring) : ""}
     ${results(run) ? `<ul class="osu-results small">${results(run)}</ul>` : ""}
     ${osUpdatesHoldsHtml(run)}`;
   // The last run as a notice: a failed one is an error, the rest information (UI.callout).
@@ -742,8 +940,9 @@ function osUpdatesFollow(run) {
     try { r = await api("/api/os-updates", { keep: true, signal }); } catch (e) { return UI.pollCancelled(signal) ? false : undefined; }
     if (UI.pollCancelled(signal) || !$("#osu_status")) return false;
     const now = osUpdatesRunning(r);
-    $("#osu_status").innerHTML = osUpdatesStatusHtml(r);
-    $("#osu_hosts").innerHTML = osUpdatesHostsHtml(r, true);
+    // Only a part whose markup changed is written, so a button someone is on keeps focus.
+    paintPart($("#osu_status"), osUpdatesStatusHtml(r));
+    paintPart($("#osu_hosts"), osUpdatesHostsHtml(r, true));
     if (window.applyRole) applyRole();
     if (!now !== !run || !now?.node?.waiting !== !run?.node?.waiting) { $("#osu_run").innerHTML = osUpdatesRunActions(now, r); if (window.applyRole) applyRole(); }
     if (!now) { osUpdatesCardPaint(); return false; }

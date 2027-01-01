@@ -63,6 +63,7 @@ import homestead_self_data_placement as SELF_PLACEMENT
 import homestead_self_data_grow as SELF_DATA_GROW
 import homestead_portal as PORTAL
 import homestead_ports as PORTS
+import homestead_share_health as SHARE_HEALTH
 import homestead_probe as PROBE
 import homestead_push as PUSH
 import homestead_quiet_hours as QUIET
@@ -112,17 +113,14 @@ VMUSAGE_EVERY = 30
 
 def _sampler_round(state, now=None):
     """One turn of the sampler: each VM's disk traffic every VMUSAGE_EVERY s
-    on every replica, and on the leader the page snapshot's cycle (#705).
+    on every replica, on a thread of its own, and on the leader the page snapshot's cycle (#705).
     Returns how long to wait before the next turn."""
     now = time.monotonic() if now is None else now
     # Each VM's disk traffic is a count, and a rate needs two readings.
     # Every replica keeps its own, in memory, for the pages it answers.
     if now - state.get("usage", now - VMUSAGE_EVERY) >= VMUSAGE_EVERY:
         state["usage"] = now
-        try:
-            VMUSAGE.sample()
-        except Exception:
-            pass
+        VMUSAGE.sample_apart()
     # The pages' reads and the dashboard history are the leader's; a standby
     # replica's full scan of the cluster would be thrown away (#621).
     try:
@@ -214,6 +212,7 @@ def set_vm_monitoring(b):
     """How a VM is monitored: automatic, a port, a web page on a port, or off.
     An annotation on the VM, so it does not restart."""
     ns, name = _dns_name(b.get("ns"), "namespace"), _dns_name(b.get("name"), "VM name")
+    HOSTACCESS.require_vm_target(ns, name)
     mode = b.get("mode")
     # Automatic on a VM tries the usual ports; a port belongs to the other two.
     value = UPTIME.check_setting(mode, b.get("path"), b.get("port") if mode in ("tcp", "http") else None)
@@ -388,6 +387,7 @@ def _alert_sources():
     take("agents", MCP.alert_facts)
     take("rootguard", ROOT_GUARD.alert_facts)
     take("shared-locks", SHARED.alert_facts)
+    take("share-heartbeat", lambda: cached("share-heartbeat", 30, SHARE_HEALTH.alerts))
     take("audit", AUDIT_LOG.alert_facts)
     take("platform", lambda: ALERTS.upgrade_facts(UPGRADES.report(
         cached(CLUSTER.VERSION_KEY, VERSION_SECONDS, CLUSTER.harvester_version))))
@@ -479,6 +479,11 @@ def _alerts_loop():
                         _settle_node_down()
                     except Exception as error:
                         print(f"longhorn node-down policy: {str(error)[:160]}", flush=True)
+                    try:
+                        LHCAP.RECOVERY_SPACE.tick(LHCAP.kget, LHCAP.ksend, LHCAP.pressure_recovery)
+                    except Exception as error:
+                        if getattr(error, "code", None) != 404:
+                            print(f"longhorn recovery limits: {str(error)[:160]}", flush=True)
                     push_alerts(ALERTS.observe(_alert_sources()))
                 beat("alerts", LOOK_SECONDS, leader_only=True)
             except Exception as error:
@@ -503,6 +508,7 @@ def set_schedule(b):
         path = f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"
     elif kind == "vm":
         name = _dns_name(b.get("name"), "VM name")
+        HOSTACCESS.require_vm_target(ns, name)
         path = f"/apis/kubevirt.io/v1/namespaces/{ns}/virtualmachines/{name}"
     else:
         raise ValueError("a schedule is for an app or a VM")

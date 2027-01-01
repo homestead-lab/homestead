@@ -26,7 +26,7 @@ class HardwareRescanTests(unittest.TestCase):
         sent = []
         with mock.patch.object(server.NODES, "kget", lambda path, **k: nodes), \
                 mock.patch.object(server.NODES, "node_temps", lambda: probe), \
-                mock.patch.object(server.HW, "features", lambda: [CORAL]), \
+                mock.patch.object(server.HW, "features", lambda strict=False: [CORAL]), \
                 mock.patch.object(server.HW, "ksend", lambda *a, **k: sent.append(a)):
             found = server.NODES.reconcile_hardware(fresh=True)
         # node2 has no probe, so nothing is said about it either way.

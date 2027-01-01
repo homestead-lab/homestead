@@ -10,7 +10,7 @@ const source = fs.readFileSync("web/js/views-overview.js", "utf8");
 
 function age(o) {
   const ctx = { esc: s => String(s), fmtAgo: sec => `${Math.floor(sec / 60)}m ago`, document: {} };
-  ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx);
+  ctx.window = ctx; vm.createContext(ctx); require("./helpers/load-ui")(ctx); require("./helpers/live-age")(ctx);
   vm.runInContext(`${between(source, "function dashboardAge(", "\n}\n", { through: true })}; this.dashboardAge = dashboardAge;`, ctx);
   return ctx.dashboardAge(o);
 }

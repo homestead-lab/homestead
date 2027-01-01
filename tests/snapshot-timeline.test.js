@@ -41,11 +41,81 @@ test("timeline distinguishes system and user points and protects live head", () 
   assert.ok(html.indexOf("expand") < html.indexOf("manual"));
   assert.match(html, />System</);
   assert.match(html, />User</);
-  assert.match(html, /newest snapshot/);
+  assert.match(html, /Current volume[\s\S]*Uses #1/);
+  assert.doesNotMatch(html, /newest snapshot/);
   assert.match(html, /<time datetime=/);
   assert.equal((html.match(/lhRevert\(/g) || []).length, 1);
-  assert.match(html, /Live data · now · never deleted/);
+  assert.match(html, /1 restore point/);
   assert.doesNotMatch(html, /lhSnapDel\('volume-head'/);
+});
+test("a rollback can leave a branch outside the live path and a restart gets its own origin",()=>{
+  const html=context.snapshotTimeline([
+    {name:"first",source:"scheduled",schedule:"nightly",created:"2026-01-01",ready:true,children:["last","second"]},
+    {name:"second",source:"user",restart_preparation:true,created:"2026-01-02",parent:"first",children:["volume-head"],ready:true},
+    {name:"last",source:"system",created:"2026-01-03",parent:"first",children:[],ready:true}
+  ],"vol","Media");
+  assert.match(html,/Uses #2/);
+  assert.match(html,/Used by #2, #3/);
+  assert.match(html,/Created by schedule nightly/);
+  assert.match(html,/Restart preparation/);
+  assert.match(html,/Based on<\/dt><dd>#1/);
+  assert.equal((html.match(/Used by live volume/g)||[]).length,1);
+});
+test("the current line passes behind a separate branch and ends at the volume",()=>{
+  const graph=context.snapshotGraph([
+    {name:"root",children:["side","current"]},
+    {name:"side",created:"2026-01-02"},
+    {name:"current",created:"2026-01-03",children:["volume-head"]}
+  ]);
+  assert.equal(graph.incomplete,false);
+  assert.match(graph.rail(0),/snap-edge fork"/);
+  assert.match(graph.rail(0),/snap-edge out live/);
+  assert.match(graph.rail(1),/snap-edge through live/);
+  assert.match(graph.rail(1),/snap-dot"/);
+  assert.match(graph.rail(2),/snap-dot live/);
+  assert.match(graph.rail(3),/snap-edge in live/);
+  assert.doesNotMatch(graph.rail(3),/snap-edge out/);
+});
+test("equal or missing timestamps keep parents first and the text matches the line",()=>{
+  const html=context.snapshotTimeline([
+    {name:"a",children:["volume-head"]},
+    {name:"z",children:["a"]}
+  ],"vol","Media");
+  assert.match(html,/Based on<\/dt><dd>#1/);
+  assert.match(html,/Used by #2/);
+  assert.match(html,/Uses #2/);
+  assert.doesNotMatch(html,/missing or inconsistent/);
+});
+test("conflicting parents and cycles cannot draw a false branch",()=>{
+  const graph=context.snapshotGraph([
+    {name:"a",parent:"b",children:["c"]},{name:"b",parent:"a"},
+    {name:"c",parent:"b",children:["volume-head"]}
+  ]);
+  assert.equal(graph.incomplete,true);
+  for (const i of [0,1]) assert.doesNotMatch(graph.rail(i),/snap-edge|snap-dot live/);
+  assert.doesNotMatch(graph.rail(2),/snap-edge in/);
+});
+test("conflicting head links, missing parents and untrusted metadata stay explicit",()=>{
+  const html=context.snapshotTimeline([
+    {name:"a",source:"scheduled",schedule:"<job>",parent:"gone",children:["volume-head"]},
+    {name:"b",source:"system",children:["volume-head"]},
+    {name:"volume-head",source:"user",ready:true}
+  ],"vol","Media");
+  assert.match(html,/link to the current volume is unconfirmed/);
+  assert.match(html,/Snapshot missing from this list/);
+  assert.doesNotMatch(html,/Used by live volume|<job>|lhSnapDel\("volume-head"/);
+});
+test("children can be identified from their parent even when the child list is missing",()=>{
+  const html=context.snapshotTimeline([{name:"a",source:"system"},{name:"b",parent:"a",source:"scheduled"}],"vol","Media");
+  assert.match(html,/Used by #2/);
+  assert.match(html,/Dependencies unconfirmed/);
+  assert.match(html,/Size unknown/);
+});
+test("space management offers cleanup review before other actions and leaves deletion to the confirmation",()=>{
+  const html=context.snapshotTimeline([{name:"daily",source:"scheduled",ready:true}], "vol", "Media", true);
+  assert.match(html,/lhSnapDel\(/);
+  assert.ok(html.indexOf("lhSnapDel(") < html.indexOf("lhRevert("));
+  assert.doesNotMatch(html,/lhSnapDeleteGo|\/api\/lh\/snapshot\/delete/);
 });
 test("unknown timestamps and sources do not pretend to be scheduled", () => {
   const html = context.snapshotTimeline([{name: "<unsafe>", ready: false, created: "bad"}], "vol", "Media");

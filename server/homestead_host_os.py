@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.error
 
+import homestead_disk_host_lock as HOST_LOCK
 import homestead_host_reads as READS
 import homestead_job_cadence as CADENCE
 import homestead_operations as OPS
@@ -536,6 +537,26 @@ def upgrade_begin(node, facts=None, ref=None):
         return _launch_upgrade(node, facts, ref)
 
 
+def security_supported(name):
+    probe = (". /etc/os-release && case \"$ID\" in ubuntu|debian) "
+             "command -v apt-get >/dev/null && /usr/bin/python3 -c 'import apt, apt_pkg; print(1)' ;; esac")
+    out, _ = hostrun.run(name, probe, timeout=15)
+    return out.strip() == "1"
+
+
+def start_security(name, facts, node, rollout):
+    import homestead_automatic_updates as AUTO
+    import homestead_os_rollout as OS
+    with VALIDATED.POLICY_LOCK.waiting():
+        VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
+        current = OS._load().get("rollout") or {}
+        if current.get("stop") or current.get("id") != rollout["id"] or current.get("phase") != "starting-security":
+            raise ValueError("The scheduled security update changed.")
+        command = PACKAGE_POLICY.security_command(AUTO.security_packages(name, facts))
+        AUTO.require_window("security", rollout["automatic"])
+        return _launch_command(name, "apt", command, f"Install security updates on {name}", node)
+
+
 def _launch_upgrade(node, facts, ref):
     manager = facts.get("package_manager")
     if manager not in PACKAGE_POLICY.UPGRADE:
@@ -760,7 +781,11 @@ def upgrade_now(body):
     reviewed = body.get("reviewed_kernel")
     if reviewed is None and VALIDATED.settings()["host"] == "validated":
         reviewed = {}
-    return {"ok": True, "operation": upgrade_start(node, OPS, reviewed),
+    # Held from before the install is launched until its job is saved: refused
+    # after the launch, the install would run with no job following it.
+    with HOST_LOCK.held(node, "The start of an OS update"):
+        operation = upgrade_start(node, OPS, reviewed)
+    return {"ok": True, "operation": operation,
             "detail": f"Installing updates on {node}. Follow it under Jobs."}
 
 

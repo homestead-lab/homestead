@@ -58,7 +58,7 @@ function hostProbeLines(n) {
       ${t.max_c > t.cpu_c ? `<span class="dim">max ${t.max_c}°${tempSource(t)}</span>` : ""}</span></div>`
     : probe.state === "waiting" ? `<div class="between"><span class="dim xs">TEMP</span><span class="small dim">waiting for the probe</span></div>` : ""}
     ${["stale", "unreachable"].includes(probe.state) && t ? `<div class="between"><span class="dim xs">PROBE</span>
-      <span class="small ${probe.state === "unreachable" ? "t-warm" : "dim"}">${probe.state === "unreachable" ? "not answering · " : ""}last reading ${esc(probeAge(probe.age_s))} ago</span></div>` : ""}`;
+      <span class="small ${probe.state === "unreachable" ? "t-warm" : "dim"}">${probe.state === "unreachable" ? "not answering · " : ""}${liveAge("probe", probe)}</span></div>` : ""}`;
 }
 
 /* A host at a glance (the mockup): its uptime, CPU, memory and disks, what
@@ -95,10 +95,11 @@ function hostCard(n) {
         : '<span class="dim xs">none</span>'}</div></div>
     <div class="host-verdict" data-host-verdict="${esc(hostImpactKey(n))}">${hostVerdictHtml(hostImpactKey(n))}</div>
     <div class="host-actions">${actionBar([
+      { label: "Hardware", run: `openHostHardware(${jsq(n.name)})`, plain: true },
       { label: "Restart host…", run: `nodePowerReview(${jsq(n.name)},'reboot')`, need: "admin", plain: true, tip: "Reviewed first: what moves, what waits for the host, and its volume copies." },
       // A host already in maintenance changes it from its ⋯ (host actions).
       window.hostMaintenanceReview && !window.hostMaintenanceChip?.(n.name, n.site) && { label: "Start maintenance…", run: `hostMaintenanceReview(${jsq(n.name)})`, need: "admin", plain: true, tip: "Mark the host as in maintenance, so its downtime is not counted against its uptime." },
-    ].filter(Boolean), { shown: 2 })}</div></div>`;
+    ].filter(Boolean), { shown: 3 })}</div></div>`;
 }
 
 /* Reads what a restart of each host would stop, then fills each card's

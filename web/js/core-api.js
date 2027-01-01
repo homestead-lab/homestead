@@ -102,10 +102,29 @@ async function api(path, opts) {
     throw error;
   }
   diagnostic?.done(r.status, b?.operation?.id);
+  stampReadTimes(b);
   if (readOnly && startedAt !== window.NAV_TOKEN) return abandoned();
   if (!r.ok) throw Object.assign(new Error((b && b.error) || r.statusText), { status: r.status, body: b });
   if (b && b.operation && window.noteOperation) window.noteOperation(b.operation);
   return b;
+}
+
+/* When an answer was read goes with it (liveAge, views-overview.js): the answer
+   itself and each part of it that says how old it is (an `age_s`) get a
+   non-enumerable `readAt`, so an age counts on from the read and not from a
+   later repaint of the same data. The walk is shallow and capped; a copy of an
+   object made by spreading it has no `readAt`, and its age then counts from
+   the repaint. */
+function stampReadTimes(b, at = Date.now()) {
+  let seen = 0;
+  const walk = (value, depth) => {
+    if (!value || typeof value !== "object" || depth > 4 || ++seen > 5000) return;
+    if (Array.isArray(value)) { if (value.length && typeof value[0] === "object") value.forEach(v => walk(v, depth + 1)); return; }
+    if ((depth === 0 || typeof value.age_s === "number") && Object.isExtensible(value) && !("readAt" in value))
+      Object.defineProperty(value, "readAt", { value: at, enumerable: false, configurable: true });
+    for (const key in value) walk(value[key], depth + 1);
+  };
+  walk(b, 0);
 }
 
 /* A read the caller cannot do without. Its failure says what could not be
@@ -134,5 +153,5 @@ window.inFlight = inFlight;
 
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
-  abandoned, pageReads, pageReadSignal, abortPageReads, eitherSignal, api, mustRead, WRITES_RUNNING, inFlight
+  abandoned, pageReads, pageReadSignal, abortPageReads, eitherSignal, api, stampReadTimes, mustRead, WRITES_RUNNING, inFlight
 };

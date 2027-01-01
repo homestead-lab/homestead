@@ -9,6 +9,7 @@ import homestead_specs as SPECS
 import base64
 import homestead_kube as KUBE
 import homestead_names as NAMES
+import homestead_share_logins as LOGINS
 import homestead_share_recycle as RECYCLE
 import homestead_smb_recovery as RECOVERY
 import homestead_storage_resize as RESIZE
@@ -45,10 +46,24 @@ def CONFIGMAP():
 def SECRET():
     """The passwords for those shares."""
     return NAMES.object_name("share-credentials", NAMESPACE, kind="secrets")
+
+
+def LOGIN_SECRET():
+    """Those passwords as the SMB server reads them (homestead_share_logins)."""
+    return NAMES.object_name("share-logins", NAMESPACE, kind="secrets")
+
+
 LONGHORN_NAMESPACE = "longhorn-system"
 # A Samba rollout is a container restart, not a download: if the pod is not
 # serving within this long, its mounts are not going to succeed.
 ROLLOUT_TIMEOUT = 45
+# How long a container may take to start (its startupProbe).
+START_SECONDS = 300
+# A background change that did not start, and when the server from before was put
+# back. The same change waits RETRY_SECONDS before it interrupts shares that are
+# served, and START_SECONDS while the server from before may still be starting.
+RETRY_SECONDS = 3600
+NOT_STARTED = {}
 
 
 def bind(_kget, _ksend, _create_pvc, namespace, cache):
@@ -142,12 +157,8 @@ def _deployment_state():
         if claim.get("claimName"):
             claim_by_path[mount.get("mountPath", "")] = claim["claimName"]
     args = container.get("args", []) or []
-    users, rows = {}, []
+    users, rows = LOGINS.in_arguments(args), []
     for index, arg in enumerate(args):
-        if arg == "-u" and index + 1 < len(args):
-            parts = args[index + 1].split(";", 1)
-            if len(parts) == 2:
-                users[parts[0]] = parts[1]
         if arg != "-s" or index + 1 >= len(args):
             continue
         parts = args[index + 1].split(";")
@@ -180,15 +191,20 @@ def _config_rows():
     return rows, obj
 
 
+def _saved_credentials(obj):
+    """The saved passwords in this Secret, None when they cannot be read."""
+    try:
+        raw = base64.b64decode((obj.get("data") or {}).get("credentials.json", "e30="))
+        return json.loads(raw.decode())
+    except (TypeError, ValueError):
+        return None
+
+
 def _credentials(tolerant=False):
     obj = KUBE.get_optional(f"/api/v1/namespaces/{NAMESPACE}/secrets/{SECRET()}", read=kget)
     if not obj:
         return {}, None
-    try:
-        raw = base64.b64decode((obj.get("data") or {}).get("credentials.json", "e30="))
-        value = json.loads(raw.decode())
-    except (TypeError, ValueError):
-        value = None
+    value = _saved_credentials(obj)
     if not isinstance(value, dict):
         if tolerant:
             return {}, obj
@@ -220,6 +236,13 @@ def _state(tolerant=False):
             credentials[name] = {"user": user, "password": str(legacy)}
         if not row.get("public") and name not in credentials and deployment_users.get(user):
             credentials[name] = {"user": user, "password": deployment_users[user]}
+        if not row.get("public") and name not in credentials:
+            # Share settings and passwords saved at different moments: the
+            # account has one password, whichever entry holds it.
+            account = credentials.get("user:" + user) or next(
+                (value for value in credentials.values() if value.get("user") == user and value.get("password")), None)
+            if account:
+                credentials[name] = dict(account)
         row["read_only"] = bool(row.get("read_only", False))
     # Account entries survive removal of the last share. The colon cannot
     # occur in a share name, so these keys coexist with legacy share entries.
@@ -304,15 +327,99 @@ def _save_config(rows, current=None):
     return _save("ConfigMap", "configmaps", CONFIGMAP(), "shares.json", json.dumps(clean, indent=2), current)
 
 
-def _save_credentials(credentials, current=None):
+def _clean_credentials(credentials):
     clean = {name: {"user": str(value.get("user") or "lab"),
-                    "password": str(value.get("password") or "")}
+                    "password": str(value.get("password") or ""),
+                    **{flag: True for flag in ("typed", "kept") if value.get(flag)}}
              for name, value in credentials.items() if value.get("password")}
     for name, value in list(clean.items()):
         if not name.startswith("user:"):
             clean["user:" + value["user"]] = dict(value)
+    return clean
+
+
+def _save_credentials(credentials, current=None):
     return _save("Secret", "secrets", SECRET(), "credentials.json",
-                 base64.b64encode(json.dumps(clean, separators=(",", ":")).encode()).decode(), current)
+                 base64.b64encode(json.dumps(_clean_credentials(credentials), separators=(",", ":")).encode()).decode(),
+                 current)
+
+
+def _accounts(rows, credentials):
+    """(the password of each user a private share names, the users whose
+    password was typed in since the server reads its logins from the Secret,
+    the users whose escaped text is kept as the login it meant before)."""
+    users = _validate_access(rows, credentials)
+    typed = {value.get("user") for value in credentials.values() if value.get("typed")}
+    kept = {value.get("user") for value in credentials.values()
+            if value.get("kept") and users.get(value.get("user")) == value.get("password")}
+    return users, typed, kept - typed
+
+
+def login_keys(deployment, rows, credentials, read=None):
+    """The key of each user's login for this Deployment, "" for a login that
+    has to be written first. Reads only."""
+    users, typed, kept = _accounts(rows, credentials)
+    if not users:
+        return {}
+    secret = KUBE.get_optional(f"/api/v1/namespaces/{NAMESPACE}/secrets/{LOGIN_SECRET()}", read=read or kget)
+    found, new = LOGINS.keys(deployment, users, typed, secret, kept)
+    return {user: "" if key in new else key for user, key in found.items()}
+
+
+def save_logins(deployment, rows, credentials):
+    """login_keys(), with the missing logins written. Only adds to the Secret,
+    so two copies of Homestead can both write it and a change that is put back
+    has nothing to put back here."""
+    users, typed, kept = _accounts(rows, credentials)
+    if not users:
+        return {}
+    path = f"/api/v1/namespaces/{NAMESPACE}/secrets/{LOGIN_SECRET()}"
+    for _ in range(5):
+        secret = KUBE.get_optional(path, read=kget)
+        found, new = LOGINS.keys(deployment, users, typed, secret, kept)
+        if not new:
+            return found
+        try:
+            if secret is None:
+                ksend("POST", path.rsplit("/", 1)[0], {
+                    "apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+                    "metadata": {"name": LOGIN_SECRET(), "namespace": NAMESPACE}, "data": new})
+            else:
+                secret["data"] = {**(secret.get("data") or {}), **new}
+                ksend("PUT", path, secret)
+            return found
+        except urllib.error.HTTPError as error:
+            if error.code != 409:
+                raise
+            error.close()   # written meanwhile: look again
+    raise ValueError(CHANGED)
+
+
+def _tidy_logins(deployment, rows, credentials, saved_obj):
+    """Take earlier logins out of the Secret (LOGINS.unused says when), and
+    save what the saved passwords lack: a kept login's note, and an entry for
+    each private share. Left for the next check when it cannot be done now.
+    saved_obj is the passwords Secret credentials were read from: a save made
+    since then is refused rather than undone."""
+    try:
+        users, typed, _ = _accounts(rows, credentials)
+        texts = {value.get("user"): account_password(credentials, value.get("user")) for value in credentials.values()}
+        texts.update(users)
+        path = f"/api/v1/namespaces/{NAMESPACE}/secrets/{LOGIN_SECRET()}"
+        secret = KUBE.get_optional(path, read=kget)
+        unused = LOGINS.unused(deployment, texts, typed, secret, _samba_ready(), time.time())
+        if unused:
+            for name in unused:
+                del secret["data"][name]
+            ksend("PUT", path, secret)
+        for user in LOGINS.noted(users, typed, secret):
+            for value in credentials.values():
+                if value.get("user") == user and value.get("password") == users[user]:
+                    value["kept"] = True
+        if saved_obj is not None and _clean_credentials(credentials) != _saved_credentials(saved_obj):
+            _save_credentials(credentials, saved_obj)
+    except Exception as error:
+        print(f"network shares: the SMB logins were not tidied yet: {str(error)[:180]}", flush=True)
 
 
 def _restore_object(path, previous, written):
@@ -347,6 +454,10 @@ def _commit(rows, credentials, config_obj, secret_obj, deployment):
         saved_secret = _save_credentials(credentials, secret_obj)
         saved_config = _save_config(rows, config_obj)
         return apply_samba(rows, credentials, deployment)
+    except ChangedMeanwhile:
+        # What is saved now includes the other change: putting this copy's
+        # settings back would leave them out of step with the server.
+        raise
     except Exception as error:
         # A Kubernetes 422 (or failed rollout) must not leave a phantom share
         # in the ConfigMap. The next request must see the same state as before.
@@ -360,7 +471,7 @@ def _commit(rows, credentials, config_obj, secret_obj, deployment):
             except Exception as failure:
                 recovery.append(str(failure))
         if recovery:
-            raise RuntimeError(f"{error}. The share settings could not be restored: "
+            raise RuntimeError(f"{str(error).rstrip('.')}. The share settings could not be restored: "
                                + "; ".join(recovery)) from error
         raise
 
@@ -384,8 +495,10 @@ def account_shares(rows, user, exclude=""):
                   and _user(row.get("user")) == user)
 
 
-def _set_account_password(credentials, rows, user, password):
+def _set_account_password(credentials, rows, user, password, typed=False):
     """Samba keeps one password per account, so set it everywhere that user appears.
+    typed is for one a person has just given, which means exactly what it says
+    (homestead_share_logins); otherwise the account's own is set again.
 
     Storing it per share is what allowed two shares to disagree about the same
     account, which then failed validation on every later change - including
@@ -395,14 +508,20 @@ def _set_account_password(credentials, rows, user, password):
     password = str(password or "")
     if not password or any(c in password for c in (";", "\n", "\r", "\x00")):
         raise ValueError("password is required and cannot contain semicolons or line breaks")
-    credentials["user:" + user] = {"user": user, "password": password}
-    for value in credentials.values():
+    same = [value for value in credentials.values() if value.get("user") == user and value.get("password") == password]
+    if typed:
+        flags = {"typed": True} if LOGINS.escaped(password) else {}
+    else:
+        flags = {flag: True for flag in ("typed", "kept") if any(value.get(flag) for value in same)}
+    entry = {"user": user, "password": password, **flags}
+    credentials["user:" + user] = dict(entry)
+    for name, value in credentials.items():
         if value.get("user") == user:
-            value["password"] = password
+            credentials[name] = dict(entry)
     for row in rows:
         if row.get("public") or _user(row.get("user")) != user:
             continue
-        credentials[row["name"]] = {"user": user, "password": str(password)}
+        credentials[row["name"]] = dict(entry)
 
 
 def list_users():
@@ -427,7 +546,7 @@ def save_user(user, password, action="create"):
         raise ValueError("This SMB user already exists. Select it, or change its password in SMB users.")
     if action == "password" and not exists:
         raise ValueError("This SMB user no longer exists. Refresh the user list.")
-    _set_account_password(credentials, rows, user, password)
+    _set_account_password(credentials, rows, user, password, typed=True)
     assigned = account_shares(rows, user)
     if assigned:
         _validate_access(rows, credentials)
@@ -590,25 +709,33 @@ def shared_group_init(mounts, gid):
                              for i, mount in enumerate(mounts)]}
 
 
-def configured_deployment(deployment, rows, credentials):
-    """Build the whole dedicated SMB pod from the authoritative share list."""
+def configured_deployment(deployment, rows, credentials, logins=None):
+    """Build the whole dedicated SMB pod from the authoritative share list.
+    logins are the users' keys (save_logins); left out, the Deployment's own."""
     users = _validate_access(rows, credentials)
     deployment = copy.deepcopy(deployment)
     suspended = RECOVERY.read(deployment).get("suspended", {})
     spec = deployment["spec"]["template"]["spec"]
+    logins = LOGINS.named(deployment) if logins is None else logins
     deployment["spec"]["strategy"] = {"type": "Recreate"}
+    # Homestead goes back by writing the Deployment from before (_guard_rollout),
+    # so this one needs no earlier ReplicaSets and no copy of "kubectl apply".
+    deployment["spec"]["revisionHistoryLimit"] = 0
+    (deployment["metadata"].get("annotations") or {}).pop(LOGINS.LAST_APPLIED, None)
     container = next((row for row in spec["containers"] if row.get("name") in (SAMBA_NAME, LEGACY_NAME)),
                      spec["containers"][0])
     # A shared group allows apps to retain their own UIDs and private appdata.
     identity = filesystem_identity()
+    login_args, login_env = LOGINS.server(users, logins, LOGIN_SECRET())
     container["env"] = [row for row in container.get("env", [])
-                        if row.get("name") not in {*identity, "PERMISSIONS"}] + [
+                        if row.get("name") not in {*identity, "PERMISSIONS"}
+                        and not str(row.get("name")).startswith(LOGINS.ENV)] + login_env + [
                             {"name": name, "value": value} for name, value in identity.items()] + [
                                 {"name": "PERMISSIONS", "value": ""}]
     # An explicit empty value also overrides image defaults and envFrom.
     # Include API-defaulted nonzero values so reconciliation is idempotent.
     container["startupProbe"] = {"tcpSocket": {"port": 445}, "periodSeconds": 5, "timeoutSeconds": 1,
-                                 "successThreshold": 1, "failureThreshold": 60}
+                                 "successThreshold": 1, "failureThreshold": START_SECONDS // 5}
     container["readinessProbe"] = {"tcpSocket": {"port": 445}, "periodSeconds": 5, "timeoutSeconds": 2,
                                    "successThreshold": 1, "failureThreshold": 2}
     # This is a dedicated Homestead workload. Every mount and share argument
@@ -649,8 +776,7 @@ def configured_deployment(deployment, rows, credentials):
     # The image's own recycle bin is on every share and never emptied: off,
     # first, and each share given its own as its settings say.
     args = ["-r"] + args
-    for user, password in sorted(users.items()):
-        args += ["-u", f"{user};{password}"]
+    args += login_args
     args += ["-g", "server min protocol = SMB2",
              "-g", "force group = smb",
              "-g", "create mask = 0664", "-g", "force create mode = 0660",
@@ -685,12 +811,12 @@ def apply_samba(rows, credentials, deployment=None):
         return install()
     name = deployment["metadata"]["name"]
     previous, was_serving = copy.deepcopy(deployment), _samba_ready()
-    deployment = configured_deployment(deployment, rows, credentials)
+    deployment = configured_deployment(deployment, rows, credentials, save_logins(deployment, rows, credentials))
     deployment["spec"]["template"].setdefault("metadata", {}).setdefault(
         "annotations", {})[NAMES.key("share-update-at")] = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     result = ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{name}", deployment)
-    _guard_rollout(previous, was_serving, name)
+    _guard_rollout(previous, was_serving, name, _template(result) or _template(deployment))
     return result
 
 
@@ -710,7 +836,8 @@ def reconcile_samba(image="", retry_recovery=False):
     recovery = RECOVERY.plan(previous_recovery, rows, observed, warning, time.time())
     planned = copy.deepcopy(deployment)
     RECOVERY.write(planned, recovery)
-    desired = configured_deployment(planned, rows, credentials)
+    logins = login_keys(planned, rows, credentials)
+    desired = configured_deployment(planned, rows, credentials, logins)
     actual_spec = deployment["spec"]["template"]["spec"]
     desired_spec = desired["spec"]["template"]["spec"]
     actual_container = actual_spec["containers"][0]
@@ -725,14 +852,32 @@ def reconcile_samba(image="", retry_recovery=False):
     changed |= not SPECS.same(actual_spec.get("initContainers", []), desired_spec.get("initContainers", []))
     changed |= not SPECS.same(deployment["spec"].get("strategy"), desired["spec"].get("strategy"))
     if not changed:
-        if RECOVERY.read(deployment) != recovery:
-            # Top-level annotation only: observations must not restart SMB.
+        NOT_STARTED.clear()
+        _tidy_logins(deployment, rows, credentials, secret_obj)
+        if (RECOVERY.read(deployment) != recovery or deployment["spec"].get("revisionHistoryLimit") != 0
+                or LOGINS.LAST_APPLIED in (deployment["metadata"].get("annotations") or {})):
+            # Nothing in the pod: this must not restart SMB.
             ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", desired)
         return {"state": "current", "shares": len(rows)}
+    previous, was_serving = copy.deepcopy(deployment), _samba_ready()
+    # With the passwords and not the names of their logins, which are new each time.
+    wanted = hashlib.sha256(json.dumps([desired_spec, _accounts(rows, credentials)[0]],
+                                       sort_keys=True).encode()).hexdigest()
+    if not retry_recovery and NOT_STARTED.get("wanted") == wanted and time.time() < NOT_STARTED["at"] + (
+            RETRY_SECONDS if was_serving else START_SECONDS):
+        _tidy_logins(deployment, rows, credentials, secret_obj)
+        if RECOVERY.read(deployment) != recovery:
+            # Volumes that stop or start answering are counted meanwhile; the pod stays as it is.
+            noted = copy.deepcopy(deployment)
+            RECOVERY.write(noted, recovery)
+            ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", noted)
+        raise ValueError("The SMB server could not start with its new settings, so the previous server is kept. "
+                         "Homestead tries again in an hour at most. To try now, choose Repair SMB server.")
+    if "" in logins.values():
+        LOGINS.point(desired_container, save_logins(planned, rows, credentials))
     desired["spec"]["template"].setdefault("metadata", {}).setdefault(
         "annotations", {})[NAMES.key("share-update-at")] = time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    previous, was_serving = copy.deepcopy(deployment), _samba_ready()
     restored = set(previous_recovery.get("suspended", {})) - set(recovery["suspended"])
     if restored:
         # If a seemingly recovered mount still cannot start, roll back to the
@@ -742,12 +887,34 @@ def reconcile_samba(image="", retry_recovery=False):
             rollback.setdefault("pending", {}).pop(claim, None)
             rollback.setdefault("restore_failures", {})[claim] = "The recovered volume could not start SMB. Check its mounts, then retry recovery."
         RECOVERY.write(previous, rollback)
-    ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", desired)
-    _guard_rollout(previous, was_serving, SAMBA_NAME)
+    written = ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{SAMBA_NAME}", desired)
+    try:
+        _guard_rollout(previous, was_serving, SAMBA_NAME, _template(written) or _template(desired))
+    except ChangedMeanwhile:
+        raise   # nothing was put back, so nothing is held: the next check starts from what runs now
+    except ValueError:
+        NOT_STARTED.update(wanted=wanted, at=time.time())
+        raise
     return {"state": "repaired", "shares": len(rows)}
 
 
-def _guard_rollout(previous, was_serving, name):
+class ChangedMeanwhile(ValueError):
+    """The shares were changed elsewhere while a change waited to start."""
+
+
+def _template(obj):
+    """The pod template of a Deployment as written, or None."""
+    return ((obj.get("spec") or {}).get("template")) if isinstance(obj, dict) else None
+
+
+def _not_put_back(why, blocker):
+    """The refusal, cause first, way out, then what Kubernetes said."""
+    said = blocker.rstrip(". ")
+    return ("Samba could not start with this change. " + why + ", so the previous shares were not put back. "
+            "Open the shares again and check them." + (f" Kubernetes said: {said}." if said else ""))
+
+
+def _guard_rollout(previous, was_serving, name, written):
     """Put the old shares back if the new spec cannot start.
 
     Samba uses the Recreate strategy because its claims are mostly
@@ -755,6 +922,13 @@ def _guard_rollout(previous, was_serving, name):
     anything. A share that cannot be mounted would therefore take every
     working share down with it. If Samba was serving before the change, it has
     to be serving after it — otherwise the change is reverted and refused.
+
+    written is the pod template this change wrote. Another copy of Homestead
+    can change the SMB server while this one waits, and the put-back must not
+    undo that: it goes ahead only while the template is still the one written
+    (a Deployment removed meanwhile is a change too). Not
+    the generation or the resourceVersion: an annotation write (the leader's
+    recovery note) moves both and changes no share.
     """
     if not was_serving:
         return ""
@@ -764,11 +938,25 @@ def _guard_rollout(previous, was_serving, name):
             return ""
         time.sleep(1.5)
     blocker = _samba_blocker()
-    live = KUBE.get_optional(f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{name}", read=kget)
-    if live and previous:
-        restored = copy.deepcopy(previous)
-        restored["metadata"]["resourceVersion"] = live["metadata"].get("resourceVersion", "")
-        ksend("PUT", f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{name}", restored)
+    path = f"/apis/apps/v1/namespaces/{NAMESPACE}/deployments/{name}"
+    if previous:
+        # Twice: a status write by the controller between the read and the
+        # put-back can move the resourceVersion (409) and changes no share.
+        for _ in range(2):
+            live = KUBE.get_optional(path, read=kget)
+            if live is None or _template(live) != written:
+                raise ChangedMeanwhile(_not_put_back("The SMB server was changed elsewhere meanwhile", blocker))
+            restored = copy.deepcopy(previous)
+            restored["metadata"]["resourceVersion"] = live["metadata"].get("resourceVersion", "")
+            try:
+                ksend("PUT", path, restored)
+                break
+            except urllib.error.HTTPError as error:
+                if error.code != 409:
+                    raise
+                error.close()
+        else:
+            raise ChangedMeanwhile(_not_put_back("The SMB server kept being updated", blocker))
     raise ValueError("Samba could not start with this change, so the previous shares were "
                      "restored" + (f": {blocker}" if blocker else "."))
 
@@ -838,7 +1026,7 @@ def create_share(name, size_gb, user, password, public, read_only=False,
            "created": time.strftime("%Y-%m-%d %H:%M")}
     rows.append(row)
     if not public:
-        _set_account_password(credentials, rows, user, password)
+        _set_account_password(credentials, rows, user, password, typed=not reused)
         if not reused:
             shared_with = account_shares(rows, user, exclude=name)
             if shared_with:
@@ -896,7 +1084,7 @@ def edit_share(name, size_gb, user, password, public, read_only=False, recycle=N
         password_changed = password_changed or name in credentials
         credentials.pop(name, None)
     elif password:
-        _set_account_password(credentials, rows, user, password)
+        _set_account_password(credentials, rows, user, password, typed=True)
     else:
         existing = account_password(credentials, user) or account_password(credentials, previous[1])
         if not existing:
@@ -934,7 +1122,8 @@ def delete_share(name):
         # Repeating removal repairs drift without recreating a missing add-on.
         result = None
         if deployment:
-            desired = configured_deployment(deployment, keep, credentials)["spec"]["template"]["spec"]
+            desired = configured_deployment(deployment, keep, credentials,
+                                            login_keys(deployment, keep, credentials))["spec"]["template"]["spec"]
             if desired != podspec:
                 result = apply_samba(keep, credentials, deployment)
         _clear_cache()

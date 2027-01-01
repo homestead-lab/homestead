@@ -48,6 +48,7 @@ import homestead_routes
 import homestead_self as SELF
 import homestead_share_servers as SHARE_SERVERS
 import homestead_shares as SHARES
+import homestead_smb_locks as SMB_LOCKS
 import homestead_snapshot_delete as SNAPSHOT_DELETE
 import homestead_snapshot_files as SNAPSHOT_FILES
 import homestead_snapshot_restore as SNAPSHOT_RESTORE
@@ -114,7 +115,7 @@ def guard_smb_object(kind, ns, name):
     if kind in ("deployment", "deployments", "service", "services"):
         guard_managed_smb(ns, name)
     if (kind in ("configmap", "configmaps") and name == SHARES.CONFIGMAP()) or (
-            kind in ("secret", "secrets") and name == SHARES.SECRET()):
+            kind in ("secret", "secrets") and name in (SHARES.SECRET(), SHARES.LOGIN_SECRET())):
         raise ValueError("Homestead manages SMB share settings from Network Shares.")
 
 
@@ -504,6 +505,7 @@ def _samba_loop():
     """One leader keeps SMB's mounts and image aligned with saved settings."""
     while True:
         if LEADER.is_leader():
+            state = {}
             try:
                 with self_data_activity():
                     state = SHARE_SERVERS.samba_state()
@@ -516,6 +518,12 @@ def _samba_loop():
             except Exception as error:
                 beat("samba", 60, error, leader_only=True)
                 print(f"network shares: {str(error)[:180]}", flush=True)
+            try:
+                with self_data_activity():
+                    SMB_LOCKS.tick(SHARE_SERVERS.kget, SHARE_SERVERS.SMB_NAMESPACE, SHARE_SERVERS.SMB_NAME,
+                                   SHARE_SERVERS.locks_ready(state))
+            except Exception as error:
+                print(f"SMB lock check failed ({type(error).__name__})", flush=True)
             try:
                 with self_data_activity():
                     nfs_result = SHARE_SERVERS.reconcile_nfs()

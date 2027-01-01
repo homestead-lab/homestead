@@ -219,6 +219,7 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/image-updates/notes` | operator |  | homestead_update_notes |
 | POST | `/api/image-updates/preview` | operator |  | homestead_updates |
 | GET | `/api/image-updates/progress` | viewer |  | homestead_updates |
+| POST | `/api/image-updates/queue` | operator |  | homestead_updates |
 | POST | `/api/image-updates/rollback` | operator |  | homestead_updates |
 | GET | `/api/image-updates/scan-progress` | viewer |  | homestead_updates |
 | GET | `/api/images` | viewer |  | homestead_imports |
@@ -377,6 +378,7 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/node/cordon` | admin |  | homestead_lifecycle |
 | POST | `/api/node/drain` | admin |  | homestead_nodes |
 | POST | `/api/node/hardware` | admin |  | homestead_nodes |
+| POST | `/api/node/hp-power` | admin |  | homestead_nodes |
 | GET | `/api/node/impact` | viewer |  | homestead_nodes |
 | POST | `/api/node/kernel/boot-validated` | admin |  | homestead_kernel_hold |
 | GET | `/api/node/maintenance` | viewer |  | homestead_host_maintenance |
@@ -429,11 +431,13 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/operations/vm-recovery/remove` | admin |  | homestead_operations |
 | POST | `/api/operations/vm-recovery/resolve` | admin |  | homestead_operations |
 | GET | `/api/os-updates` | viewer |  | homestead_os_rollout |
+| POST | `/api/os-updates/automatic` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/check` | admin |  | homestead_host_os |
 | GET | `/api/os-updates/continue` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/continue` | admin |  | homestead_os_rollout |
 | GET | `/api/os-updates/preview` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/settings` | admin |  | homestead_os_rollout |
+| POST | `/api/os-updates/skip-wait` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/start` | admin |  | homestead_os_rollout |
 | POST | `/api/os-updates/stop` | admin |  | homestead_os_rollout |
 | GET | `/api/overview` | viewer |  | homestead_cluster |
@@ -517,6 +521,8 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/shares` | admin |  | homestead_share_servers |
 | POST | `/api/shares/delete` | admin |  | homestead_share_servers |
 | POST | `/api/shares/edit` | admin |  | homestead_share_servers |
+| GET | `/api/shares/locks` | admin |  | homestead_share_servers |
+| POST | `/api/shares/locks` | admin |  | homestead_share_servers |
 | POST | `/api/shares/nfs` | admin |  | homestead_share_servers |
 | GET | `/api/shares/nfs/server` | viewer |  | homestead_share_servers |
 | GET | `/api/shares/options` | admin |  | homestead_share_servers |
@@ -556,6 +562,8 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/storage/classes/delete` | admin |  | homestead_storage_classes |
 | GET | `/api/storage/forecast` | viewer |  | homestead_forecast |
 | GET | `/api/storage/leftovers` | viewer |  | homestead_storage_leftovers |
+| POST | `/api/storage/share-recovery` | admin |  | homestead_storage_leftovers |
+| POST | `/api/storage/share-recovery/review` | admin |  | homestead_storage_leftovers |
 | GET | `/api/storage/v2` | viewer |  | homestead_storage_classes |
 | GET | `/api/storageclasses` | viewer |  | homestead_storage_classes |
 | GET | `/api/timeline` | viewer |  | homestead_timeline |
@@ -730,6 +738,7 @@ Needs is the role the tool's scope stands for. A destructive tool waits for a pe
 | `get_container_logs` | viewer | logs:read | read |  |
 | `get_container_settings` | viewer | read | read |  |
 | `get_filesystem_freeze` | viewer | read | read |  |
+| `get_host_network` | viewer | read | read |  |
 | `get_image_update_progress` | viewer | read | read |  |
 | `get_ip_addresses` | viewer | read | read |  |
 | `get_ip_record` | viewer | read | read |  |
@@ -774,6 +783,7 @@ Needs is the role the tool's scope stands for. A destructive tool waits for a pe
 | `preview_deploy` | operator | containers:manage | change |  |
 | `preview_edit_container` | operator | containers:manage | change |  |
 | `preview_edit_vm` | operator | vms:manage | change |  |
+| `preview_host_restart` | viewer | read | read |  |
 | `preview_k3s_cluster` | operator | vms:manage | change |  |
 | `preview_move_container` | operator | containers:manage | change |  |
 | `preview_priority_tiers` | viewer | read | read |  |
@@ -787,6 +797,7 @@ Needs is the role the tool's scope stands for. A destructive tool waits for a pe
 | `rebalance_storage` | operator | storage:manage | change |  |
 | `rebuild_volume` | operator | storage:manage | change |  |
 | `remove_old_volume_copy` | operator | storage:manage | destructive | admin |
+| `restart_host` | admin | cluster:manage | destructive | admin |
 | `restore_backup` | operator | storage:manage | destructive | admin |
 | `revert_to_snapshot` | operator | storage:manage | destructive | admin |
 | `rollback_container_image` | operator | containers:manage | change |  |

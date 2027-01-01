@@ -79,7 +79,10 @@ window.logoRemovable = w => !!(w.icon || w.has_logo);
 
 /* One app: the picker as its own dialog. back reopens what sent you here. */
 window.wlLogo = (ns, name, back = null) => {
-  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name) || {};
+  // Identically named apps can have different logos on linked clusters.
+  const site = window.fleetAll?.() && fleetTarget();
+  const w = (STATE.data.wl || []).find(x => x.ns === ns && x.name === name &&
+    (!site || x.site?.id === site)) || {};
   Object.assign(LOGO, { kind: "workload", ns, name, tiles: [], chosen: -1, back, os: "" });
   logoDialog(name, "Pick a logo from the app store. Homestead keeps a copy. Nothing restarts.",
     logoRemovable(w) ? UI.button("Remove logo", "logoSave(true)", { attrs: 'data-need="operator"' }) : "");

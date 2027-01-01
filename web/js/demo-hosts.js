@@ -145,7 +145,8 @@
       const report = demoPorts();
       const node = url.searchParams.get("node");
       return node ? report.hosts[node] || { node, available: false, ports: [], conditions: [], reason: "No node probe answers on this host." } : report;
-    }, "/api/node": url => {
+    }, "/api/node/hp-power": () => ({saved: false}),
+    "/api/node": url => {
       const host = nodes.find(n => n.name === url.searchParams.get("name")) || {};
       // A host an ended cluster upgrade left cordoned (scripts/audit_pages.mjs, node-page-cordoned-by-job).
       const by = window.__demoCordonedByJob;
@@ -171,6 +172,11 @@
     // waiting on another and a security fix on the third. window.__demoOsRun is
     // a run under way: POST /start makes one, and it ends after 40 s; the dialog
     // audit sets one with a time ahead, so that it stays running for its shot.
+    "/api/os-updates/automatic": (url, init) => {
+      const {security, cluster, soak_h} = JSON.parse(init.body);
+      window.__demoAutomatic = {security, cluster, soak_h, revision:"demo"};
+      return {ok:true, automatic:window.__demoAutomatic};
+    },
     "/api/os-updates": () => {
       const run = window.__demoOsRun, now = Math.floor(Date.now() / 1000);
       const ended = run && Date.now() - run.at > 40000;
@@ -184,17 +190,23 @@
         message: "3 hosts done; 0 restarted; needing a restart: harvester-node2 (harvester-node2: some workloads have no other host to run on)",
         results: [{ node: "harvester-node2", ok: true, note: "updates installed, but the restart was not done: some workloads have no other host to run on", restart_needed: true }] };
       const every = run && run.nodes.length === 3;
+      const monitoring = run && run.nodes.length > 1 && !run.skipped && Date.now() - run.at > 10000;
       return { applies: true, every_s: 21600, checking: { running: false, hosts: [], done: [], failed: {} },
         hosts: Object.fromEntries(Object.keys(DEMO_OS_WAITING).map(name => [name, host(name)])),
-        settings: { schedule: { enabled: true, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", one_copy: false, host_data: false, manage: "ubuntu",
-          canary: "", soak_h: 24 },
+        automatic: window.__demoAutomatic || {security:false, cluster:false, revision:""},
+        settings: { schedule: { enabled: false, days: ["sun"], hour: 3, tz: "Europe/London", offset_min: 60 }, reboot: "when-needed", one_copy: false, host_data: false, manage: "ubuntu",
+          canary: "", soak_h: window.__demoAutomatic?.soak_h || 24 },
         // The hosts the first-host setting offers: not the leader's (harvester-node1).
         canary_choices: ["harvester-node2", "harvester-node3"],
         rollout: !run ? lastRun : ended
           ? { id: "os-2", status: "succeeded", reason: every ? "asked" : "asked-hosts", finished: now, nodes: run.nodes, results: [],
               message: `${run.nodes.length} host${run.nodes.length === 1 ? "" : "s"} done; 0 restarted` }
-          : { id: "os-2", status: "running", reason: every ? "asked" : "asked-hosts", nodes: run.nodes, index: 0, node: { name: run.nodes[0] },
-              message: `${run.nodes[0]}: installing ${DEMO_OS_WAITING[run.nodes[0]].length} updates`, results: [] },
+          : monitoring ? { id:"os-2", status:"running", nodes:run.nodes, index:1, results:[],
+              message:`Monitoring ${run.nodes[0]} before updating the other hosts.`,
+              os_monitoring:{id:"os-2", first:run.nodes[0], next:run.nodes[1], until:run.at / 1000 + 40, token:"demo"} }
+          : { id: "os-2", status: "running", reason: every ? "asked" : "asked-hosts", nodes: run.nodes, index: run.skipped ? 1 : 0, node: { name: run.nodes[run.skipped ? 1 : 0] },
+              message: run.skipped ? `Updating ${run.nodes[1]}` :
+                `${run.nodes[0]}: installing ${DEMO_OS_WAITING[run.nodes[0]].length} updates`, results: [] },
         last: null };
     },
     "/api/os-updates/preview": url => {
@@ -214,6 +226,10 @@
           restart_reasons: node === own ? DEMO_OS_REASONS : node === DEMO_ONE_COPY.node ? DEMO_ONE_COPY.reasons : [],
           // Held only by the one-copy question (#1696): its review asks it.
           one_copy_ask: node === DEMO_ONE_COPY.node, restart_unread: "", busy: "" }; }) };
+    },
+    "/api/os-updates/skip-wait": () => {
+      if (window.__demoOsRun) window.__demoOsRun.skipped = true;
+      return {ok:true, detail:"Checking the first host before continuing the OS update."};
     },
     "/api/os-updates/start": (url, init) => {
       const nodes = JSON.parse(init?.body || "{}").nodes || ["harvester-node2", "harvester-node3", "harvester-node1"];
@@ -287,16 +303,20 @@
       dead_nodes: [{ name: "harvester-node5", roles: [], since: "2026-09-21T02:14:00Z" }],
       stale_machines: [{ name: "custom-5f2c81a9e0d4", node: "harvester-node4", phase: "Deleting", stuck: true, created: "2026-08-01T10:00:00Z" }],
       stale_longhorn: [{ name: "harvester-node4", replicas: 0, only_copies: [] },
-        { name: "harvester-node6", replicas: 1, only_copies: ["pvc-9a02"] }],
+        { name: "harvester-node6", replicas: 1, only_copies: ["pvc-9a02"],
+          why: "pvc-9a02: The copy on harvester-node5 is on a host that is also down." }],
       passwords: [{ name: "harvester-node4.node-password.rke2", node: "harvester-node4" }],
       pinned_volumes: [], pinned_workloads: [{ kind: "Deployment", namespace: "lab", name: "zigbee2mqtt", node: "harvester-node4" }],
       attachments: [] },
     "/api/cluster/cleanup/run": { ok: true, message: "Deleted" },
     "/api/cluster/removal": url => url.searchParams.get("node") === "harvester-node5" ? {
       node: "harvester-node5", ready: false, roles: [], since: "2026-09-21T02:14:00Z", ok: true,
-      blockers: [], warnings: ["2 volumes will rebuild the copy harvester-node5 held, on the remaining nodes."],
+      blockers: [], warnings: ["1 volume with no healthy copy on another host: pvc-3f1e. Removing the node gives up on that data.",
+        "1 volume has a copy that is still being rebuilt. It does not hold all the data, and can finish only from a host with a healthy copy.",
+        "2 volumes will rebuild the copy harvester-node5 held, on the remaining nodes."],
       lost_volumes: ["pvc-3f1e"], rebuilt_volumes: ["frigate-config", "paperless-data"], distribution: "harvester",
-      lost_detail: [{ volume: "pvc-3f1e", namespace: "lab", claim: "scratch-cache", users: ["tdarr"] }],
+      lost_detail: [{ volume: "pvc-3f1e", namespace: "lab", claim: "scratch-cache", users: ["tdarr"],
+        why: "The copy on harvester-node2 is still being rebuilt." }],
       pinned_volumes: [], pinned_workloads: [{ kind: "Deployment", namespace: "lab", name: "zigbee2mqtt" }],
       stuck: { pods: 7, vms: ["home-assistant-os"], attachments: 2, replicas: 2 },
       steps: ["Stop Longhorn scheduling new replicas to harvester-node5",
@@ -305,7 +325,7 @@
       gone_steps: ["Force-delete the 7 pods still bound to it, so their workloads start elsewhere",
         "Force-stop the 1 VM it was running (home-assistant-os), so each restarts on another host",
         "Release 2 volume attachments, so those volumes can attach on another node",
-        "Delete the 1 replica record Longhorn keeps for it, so it rebuilds those volumes from their remaining copies; keep the records of 1 volume whose only copy was there, so Longhorn still knows where that data is",
+        "Delete the 1 replica record Longhorn keeps for it, so it rebuilds those volumes from their remaining copies; keep the records of 1 volume with no healthy copy on another host, so Longhorn still knows where that data is",
         "Finish its Cluster API machine's deletion if finalizers hold it",
         "Let 1 app pinned to it run on any host", "No volumes were kept on the host itself"],
       machine: { name: "custom-8a1b2c3d", namespace: "fleet-local" }, disk_jobs: [], disk_jobs_stay: "" } : ({ node: url.searchParams.get("node"), ready: true, roles: ["control-plane", "etcd"],
@@ -323,7 +343,7 @@
         ...(body.gone ? ["Force-stopped the 1 VM it was running", `Force-deleted 7 pods bound to ${body.node}`, "Released 2 volume attachments"] : []),
         `Deleted node ${body.node}`, "Deleted Cluster API machine custom-8a1b2c3d",
         ...(body.gone ? ["Cleared the finalizers holding machine custom-8a1b2c3d", "Deleted 1 volume copy record. Longhorn rebuilds those volumes from their remaining copies.",
-          `Kept the copy records of 1 volume whose only copy was on ${body.node} (pvc-3f1e), so Longhorn still knows where that data is. Longhorn keeps its record of ${body.node} until those volumes are restored from a backup or deleted.`]
+          `Kept the copy records of 1 volume with no healthy copy on another host (pvc-3f1e), so Longhorn still knows where that data is. Longhorn keeps its record of ${body.node} until that volume has a healthy copy on another host, or is restored from a backup or deleted.`]
           : [`Deleted Longhorn's record of ${body.node}`])] };
     },
     "/api/cluster/shutdown/plan": () => ({ready: !window.__demoShutdownBlocked, blockers: window.__demoShutdownBlocked ? ['Gracefully stop these VMs first: default/home-assistant-os', 'lab/paperless: disruption budget permits no verified eviction'] : [],

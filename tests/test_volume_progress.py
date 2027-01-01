@@ -159,6 +159,11 @@ class VolumesListTests(unittest.TestCase):
         server.KUBE_HELPERS.kget = lambda path: data.get(path.rsplit("/", 1)[-1], {"items": []})
         row, = STORAGE.get_volumes()
         self.assertIn("5.1 GiB more", row["recovery_block"]["detail"])
+        partial = replica("pvc-data", "node-2", "uuid-b", healthy=False, failed=True)
+        partial["metadata"] = {"name": "incomplete-rebuild"}
+        data["replicas"]["items"].append(partial)
+        row, = STORAGE.get_volumes()
+        self.assertIn("5.1 GiB more", row["recovery_block"]["detail"])
         disk["status"]["diskStatus"]["store"]["conditions"][0]["status"] = "True"
         row, = STORAGE.get_volumes()
         self.assertIsNone(row["recovery_block"])

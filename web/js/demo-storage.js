@@ -326,6 +326,17 @@
         workloads: v.attached || [] })),
       storage_classes: ["harvester-longhorn", "longhorn", "longhorn-r2"],
       shared_storage_classes: ["longhorn"], storage_class_facts: deployOptions.storage_class_facts },
+    "/api/shares/locks": (url, init) => {
+      const body = JSON.parse(init?.body || "{}"), now = Math.floor(Date.now()/1000);
+      const report = window.__demoSMBLocks ||= {automatic:false, locks:[], checked:now};
+      if (body.action === "automatic") report.automatic = body.enabled;
+      if (body.action === "restore") {
+        const row = report.locks.find(item => item.id === body.id);
+        if (row) { report.last = {...row, at:now, verified:true}; report.locks = report.locks.filter(item => item !== row); }
+      }
+      if (body.action) report.checked = now;
+      return report;
+    },
     "/api/shares/recycle": { name: "media", recycle: true, recycle_days: 30, bytes: 4831838208, gb: 4.5, files: 12,
       folder: "/shares/media/.deleted" },
     "/api/shares/recycle/empty": { ok: true, detail: "emptied the recycle bin of media: 4.5 GiB in 12 files" },
@@ -362,7 +373,7 @@
         loops: [{ name: "sampler", label: "Live charts", state: "ok", last_ok: now - 12, error: "", every: 30 },
           { name: "alerts", label: "Alerts and notifications", state: "ok", last_ok: now - 8, error: "", every: 20 },
           { name: "history", label: "Long-term stats", state: "ok", last_ok: now - 140, error: "", every: 300 },
-          { name: "hardware", label: "Hardware detection", state: "ok", last_ok: now - 20, error: "", every: 30 },
+          { name: "hardware", label: "Hardware detection", state: "ok", last_ok: now - 12, error: "", every: 20 },
           { name: "expiry", label: "Certificate expiry check", state: "ok", last_ok: now - 1260, error: "", every: 3600 },
           { name: "moves", label: "Cluster moves", state: "failing", last_ok: now - 900, error: "could not reach branch: timed out", every: 10 }],
         probe: { installed: true, desired: 3, ready: 3, reporting: 3, smart: 2, state: "current", detail: "homestead-nodeprobe is running this release's scripts" },
@@ -398,7 +409,7 @@
     "/api/longhorn/v2/upgrade/review": () => ({capacity_token:'demo-v2-upgrade-review'}),
     "/api/longhorn/v2/upgrade/settings": () => ({ok:true,detail:'V2 upgrade settings updated in this demo'}),
     // The numbers from a real two-disk-heavy cluster: node1 is nearly full.
-    "/api/longhorn/capacity": { node_down: "delete-both-statefulset-and-deployment-pod", rwx_fast_failover: true, replenish_wait: 3600, replenish_choices: [600, 3600, 21600, 86400], rebuild_limit: 2, over_provisioning: 100, minimal_available: 25, warn_pct: 80, crit_pct: 95,
+    "/api/longhorn/capacity": { node_down: "delete-both-statefulset-and-deployment-pod", rwx_fast_failover: true, replenish_wait: 3600, replenish_choices: [600, 3600, 21600, 86400], rebuild_limit: 2, over_provisioning: 100, minimal_available: 25, recovery_minimum: 0, warn_pct: 80, crit_pct: 95,
       largest: { 1: 236.3, 2: 36.8, 3: 17.8 },
       nodes: [
         { name: "harvester-node1", size_gb: 116.8, allocated_gb: 99, limit_gb: 116.8, used_gb: 26.3, pct: 84.8, room_gb: 17.8, physical_room_gb: 61.3, level: "warn", blocked: "",
@@ -478,7 +489,7 @@
     "/api/longhorn/v2/cleanup/recheck": () => ({ok:true}),
     "/api/longhorn/settings": (_url, init) => {
       const change = JSON.parse(init.body);
-      for (const key of ["over_provisioning","minimal_available","rebuild_limit","replenish_wait","node_down","rwx_fast_failover"])
+      for (const key of ["over_provisioning","minimal_available","recovery_minimum","rebuild_limit","replenish_wait","node_down","rwx_fast_failover"])
         if (key in change) responses["/api/longhorn/capacity"][key] = change[key];
       return {ok:true, ...responses["/api/longhorn/capacity"]};
     },
@@ -688,6 +699,10 @@
       if (offer === "raise") return { state: "raise", hosts: 2, volumes: rows.map(r => ({ ...r, from: 1, to: 2 })) };
       return { state: "none", hosts: 2, volumes: [] };
     },
+    "/api/storage/share-recovery/review": (url, init) => ({
+      label: JSON.parse(init.body).volume, healthy: true,
+    }),
+    "/api/storage/share-recovery": () => ({requested: false}),
     // What storage leaves behind (#932): none in the demo unless a check asks
     // for Released volumes ("released") or a stale session ("iscsi"), or both.
     "/api/storage/leftovers": () => {

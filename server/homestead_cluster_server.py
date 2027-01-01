@@ -20,13 +20,18 @@ import homestead_baseline as BASELINE
 import homestead_capacity_review as CAPACITY_REVIEW
 import homestead_cluster_shutdown as CLUSTER_SHUTDOWN
 import homestead_container_rebalance as CREBALANCE
+import homestead_disk_host_lock as HOST_LOCK
+import homestead_hostrun as HOSTRUN
+import homestead_storage_conflicts as CONFLICTS
 import homestead_helper_sweep as HELPER_SWEEP
 import homestead_host_console as HOST_CONSOLE
 import homestead_image_cache as IMAGES
+import homestead_image_queue as IMAGE_QUEUE
 import homestead_housekeeping as HOUSEKEEPING
 import homestead_leader as LEADER
 import homestead_lhrebuild as LHREBUILD
 import homestead_rebuild_failures as REBUILD_FAILURES
+import homestead_storage_latency as STORAGE_LATENCY
 import homestead_lifecycle as LC
 import homestead_heartbeats as HEARTBEATS
 import homestead_move as MOVE
@@ -46,6 +51,7 @@ import homestead_routes as MODULE_ROUTES
 import homestead_self as SELF
 import homestead_self_data_prepare as SELF_DATA_PREPARE
 import homestead_settle as SETTLE
+import homestead_snapshot_delete as SNAPSHOT_DELETE
 import homestead_storage_guard as STORAGE_GUARD
 import homestead_updates as UPDATES
 import homestead_update_rollouts as ROLLOUTS
@@ -74,18 +80,25 @@ def bind_routes(helpers, **values):
 
 
 # ---------------------------------------------------------------- collectors
+# As often as the leader reads the host list for the pages (PAGE_SECONDS):
+# that read labelled the hosts too, before reading one stopped writing.
+HARDWARE_EVERY = 20
+
+
 def _hardware_loop():
     while True:
         if LEADER.is_leader():
             try:
                 with self_data_activity():
-                    NODES.reconcile_hardware()
-                    PORTS.observe(NODES.node_temps())
-                beat("hardware", 30, leader_only=True)
+                    try:
+                        NODES.reconcile_hardware()
+                    finally:     # a host that was not labelled does not stop the ports' watch
+                        PORTS.observe(NODES.node_temps())
+                beat("hardware", HARDWARE_EVERY, leader_only=True)
             except Exception as error:
-                beat("hardware", 30, error, leader_only=True)
+                beat("hardware", HARDWARE_EVERY, error, leader_only=True)
                 print(f"hardware: {str(error)[:160]}", flush=True)
-        time.sleep(30)
+        time.sleep(HARDWARE_EVERY)
 
 
 def _housekeeping_loop():
@@ -144,14 +157,20 @@ def pod_container_rows(pod):
     return rows
 
 
-def image_update_capacity_plan(body, action):
+def image_update_capacity_plan(body, action, *, preview=False):
     """Resolve immutable images and review the whole rollout without writes."""
     if action not in ("update", "rollback"):
         raise ValueError("image action must be update or rollback")
     ns = _dns_name(body.get("ns"), "namespace")
     name = _dns_name(body.get("name"), "workload name")
     guard_managed_smb(ns, name)
-    if action == "update":
+    if action == "update" and preview:
+        # A read-only review precedes approval. Still respect the update
+        # policy and window. Apply checks explicit approval before and after.
+        policy = update_policy_status()
+        if not policy["allows_install"]:
+            raise PermissionError(policy["reason"])
+    elif action == "update":
         enforce_update_policy(body)
     version = body.get("version")
     if version is not None and (action != "update" or not isinstance(version, str)):
@@ -198,7 +217,7 @@ def release_tag(dep, container_name, image=""):
 
 def preview_image_update(body):
     action = body.get("action", "update")
-    prepared, capacity, context = image_update_capacity_plan(body, action)
+    prepared, capacity, context = image_update_capacity_plan(body, action, preview=True)
     old = {c["name"]: c.get("image", "") for c in ROLLOUTS._pod_containers(prepared["current"])}
     images = [{"container": c["name"], "before": old.get(c["name"], ""), "after": c.get("image", ""),
                "before_tag": release_tag(prepared["current"], c["name"], old.get(c["name"], "")),
@@ -208,6 +227,9 @@ def preview_image_update(body):
               if c.get("image", "") != old.get(c["name"], "")]
     answer = {"capacity": capacity, "capacity_token": CAPACITY_REVIEW.issue(body, context),
               "images": images, "action": action}
+    if (action == "update" and body.get("approved") is True and not body.get("version")
+            and not capacity.get("blocked") and not UPDATES.PART(body["ns"], body["name"])):
+        answer["queue_review"] = IMAGE_QUEUE.ticket(body, context, capacity)
     for key in ("unread", "older"):
         if prepared.get(key):
             answer[key] = prepared[key]
@@ -267,6 +289,14 @@ def _detached_copies_loop():
             HELPER_SWEEP.tick()
         except Exception as error:
             print(f"finished helpers not removed: {str(error)[:160]}", flush=True)
+        try:
+            STORAGE_LATENCY.collect(kget)
+        except Exception as error:
+            print(f"storage latency diagnostics unavailable ({type(error).__name__})", flush=True)
+        try:
+            SNAPSHOT_DELETE.reconcile_timeouts()
+        except Exception as error:
+            print(f"snapshot cleanup verification unavailable ({type(error).__name__})", flush=True)
 
 
 def allocation_probe_capacity(obj, template):
@@ -359,6 +389,7 @@ def _os_updates_loop():
             try:
                 with self_data_activity():
                     moved = OS_ROLLOUT.tick()
+                    OS_ROLLOUT.AUTO.tick(leader=LEADER.is_leader)
                     # The validated-versions list, twice a day (homestead_validated).
                     note = VALIDATED.tick()
                     # Kernel packages held, or let go, as Settings > Updates says.
@@ -386,10 +417,24 @@ def cluster_shutdown(review=False):
             # would refuse that for - a failed one not yet cleaned up too.
             listed = {j["id"] for j in jobs}
             moves = [m for m in STORAGE_GUARD.active_moves(OPS.stored()) if m["id"] not in listed]
+            saved = []
+            if not jobs and not moves:
+                # What the job's own start would refuse, such as a failed disk job
+                # not yet recovered: named here, so it never ends the start late.
+                try:
+                    CONFLICTS.require_clear(OPS.stored(), CLUSTER_SHUTDOWN.KIND, {"namespace": SELF.NS},
+                                            {"kind": "Cluster", "name": "cluster"})
+                except ValueError as refused:
+                    saved = [str(refused)]
+            try:
+                held = HOST_LOCK.others()
+            except OSError:
+                held = []       # unreadable: the disk change check says so
         return (["Finish or recover job: " + j["title"] for j in jobs] +
-                ["Recover the storage move first: " + (m.get("title") or m["id"]) for m in moves])
+                ["Recover the storage move first: " + (m.get("title") or m["id"]) for m in moves] + saved + held)
     return CLUSTER_SHUTDOWN.Shutdown(kget, _shutdown_send, SELF.NS, SELF.POD, image,
-                                      enabled=LC.NODE_POWER_ENABLED, busy=busy)
+                                      enabled=LC.NODE_POWER_ENABLED, busy=busy, disk_change=HOST_LOCK.change,
+                                      helpers=HOSTRUN.NS)
 
 
 def _shutdown_send(method, path, body=None, **kwargs):
@@ -400,6 +445,11 @@ def _shutdown_send(method, path, body=None, **kwargs):
     import homestead_changes as CHANGES
     CHANGES.note_write(method, path, body)
     return _ksend(method, path, body, **kwargs, shutdown_bypass=True)
+
+
+# How often a start asks again when only Homestead's own pod, which names the data volume to the
+# watchdog, could not be read. Then it goes on: the VM placement helper's update waits behind this.
+OWN_POD_AGAIN = 3
 
 
 def _upgrade_node_probe():
@@ -413,25 +463,21 @@ def _upgrade_node_probe():
     here too, so the pages never wait on one (#705).
     """
     NODES.start_probes()
-    SETTLE.settle("node probe", _probe_once)
+    again = iter(range(OWN_POD_AGAIN))
+    SETTLE.settle("node probe", lambda: _probe_once(again))
     try:
-        for attempt in range(7):
-            with self_data_activity():
-                result = ALLOCATION_PROBE.reconcile(HOMESTEAD_VERSION)
-            if result["state"] != "waiting" or attempt == 6:
-                break
-            # Background read-only waiting, never retry an uncertain PATCH.
-            time.sleep(10)
-        if result["state"] in ("updated", "review", "waiting"):
+        result = ALLOCATION_PROBE.follow_rollout(HOMESTEAD_VERSION, LEADER.is_leader, self_data_activity)
+        if result["state"] in ("updated", "unconfirmed", "review", "removed", *ALLOCATION_PROBE.WAITS):
             print(f"VM placement checks: {result['detail']}", flush=True)
     except Exception:
         print("The VM placement helper was not updated. Review its settings in Cluster > Add-ons.", flush=True)
 
 
-def _probe_once():
+def _probe_once(again=iter(())):
     """One try at the probe's upgrade; it raises while the API has not
     answered (homestead_settle tries again). A refusal (403) will not change:
-    settled, as an absent probe is."""
+    settled, as an absent probe is. Homestead's own pod unread is asked again
+    too, once for each item left in again: the watchdog may have nothing to look after."""
     with self_data_activity():
         result = PROBE.reconcile(HOMESTEAD_VERSION)
     unread = result["state"] == "unknown" and PROBE.shipped_scripts() and PROBE.UNREAD[0] != "HTTP 403"
@@ -439,6 +485,8 @@ def _probe_once():
         raise RuntimeError(result["detail"])
     if result["state"] == "updated":
         print(f"node probe: {result['detail']}", flush=True)
+    if PROBE.POD_UNREAD[0] and next(again, None) is not None:
+        raise RuntimeError(f"Homestead's own pod could not be read ({PROBE.POD_UNREAD[0]})")
     return True
 
 

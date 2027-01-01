@@ -11,6 +11,7 @@ function setup({ report = {}, previews = {}, role = "admin", start = null, inven
     "#settingsHostUpdates": { innerHTML: "" }, "#osu_picked": { hidden: true, textContent: "" } };
   const picks = [];
   const c = { console, URLSearchParams, Map, Intl, Date, Math,
+    paintPart: (host, html) => { if (host && host.innerHTML !== html) host.innerHTML = html; },   // the real one morphs; the markup it ends on is the same
     document: { addEventListener() {}, getElementById: id => fields["#" + id] || null, querySelectorAll: () => [] },
     $: s => fields[s] || null, $$: s => s === "input[data-osu-pick]" ? picks : (fields[s] ? [fields[s]] : []),
     esc: s => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"),

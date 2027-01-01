@@ -62,6 +62,30 @@ class PowerPlanTests(unittest.TestCase):
     def test_the_review_s_read_of_homestead_s_own_pod_is_answered_by_this_cluster(self):
         self.assertEqual([own_pod.claim()], power.LHCAP._own_claims())
 
+    def test_drain_would_leave_one_copy_on_a_pressure_blocked_disk(self):
+        replicas = self.objects[f"{power.LH}/replicas"]["items"]
+        replicas[1]["spec"]["diskID"] = "hdd"
+        condition = {"type": "Schedulable", "status": "False", "reason": "DiskPressure"}
+        disk = {"diskUUID": "hdd", "conditions": [condition]}
+        self.objects[f"{power.LH}/nodes"] = {"items": [
+            {"metadata": {"name": "node2"}, "status": {"diskStatus": {"sda": disk}}}]}
+        for action in ("reboot", "maintenance", "poweroff"):
+            plan = power.plan("node1", action)
+            self.assertIn("lab/appdata would rely on node2 alone", " ".join(plan["blockers"]))
+            self.assertFalse(plan["ready"])
+        forced = power.plan("node1", "reboot", force=True)
+        self.assertIn("Low disk space", " ".join(forced["warnings"]))
+        self.assertNotIn("Low disk space", " ".join(forced["blockers"]))
+        here = replicas.pop(0)
+        drained = power.plan("node1", "reboot", volume_names=["vol-a"], after_drain=True)
+        self.assertIn("Low disk space", " ".join(drained["blockers"]))
+        replicas.insert(0, here)
+        disk["diskUUID"] = "ssd"
+        self.assertNotIn("Low disk space", " ".join(power.plan("node1", "reboot")["blockers"]))
+        disk["diskUUID"] = "hdd"
+        condition.update(status="True", reason="")
+        self.assertNotIn("Low disk space", " ".join(power.plan("node1", "reboot")["blockers"]))
+
     def test_plan_names_single_copy_and_unavailable_volumes_and_vms(self):
         plan = power.plan("node1", "reboot")
         self.assertFalse(plan["ready"])

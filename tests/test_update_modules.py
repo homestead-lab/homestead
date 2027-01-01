@@ -35,6 +35,7 @@ class UpdateModuleTests(unittest.TestCase):
             ("GET", "/api/image-updates"), ("GET", "/api/image-updates/progress"),
             ("GET", "/api/image-updates/scan-progress"), ("POST", "/api/image-updates/mode"),
             ("POST", "/api/image-updates/channel"), ("POST", "/api/image-updates/preview"),
+            ("POST", "/api/image-updates/queue"),
             ("POST", "/api/image-updates/managed"), ("POST", "/api/image-updates/apply"),
             ("POST", "/api/image-updates/rollback")}, set(UPDATES.ROUTES))
         for part in PARTS:

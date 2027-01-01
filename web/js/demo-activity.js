@@ -212,6 +212,8 @@
       const base = { id, kind: op.kind, title: op.title, status: op.status, progress: op.progress,
         message: op.message, resource: op.resource, can: true, why_not: "", severity: "high",
         confirm: "", needs: "operator", options: [] };
+      if (op.kind === "image-queue") return {...base,mode:"stop",action:"Stop queue",severity:"low",
+        undo:["Stops the queue before the next app starts."],keeps:["Updates already started can still finish."]};
       if (op.kind === "vm-power") return {...base,mode:"forget",action:"Stop tracking it",severity:"low",confirm:op.resource.name,
         can:op.cancellable,why_not:"An uncertain request cannot be forgotten",undo:[],
         keeps:["The accepted power request still runs in KubeVirt. Stopping tracking does not undo it.","Its approval stays consumed."]};
@@ -260,6 +262,13 @@
       if (op) Object.assign(op, { status: "cancelled", cancellable: false, finished_at: new Date().toISOString(),
         message: op.kind === "vm-power" ? "Stopped tracking; KubeVirt is unchanged and the approval remains consumed"
           : "Cancelled and put back" });
+      if (op?.image_queue) {
+        op.message = "Queue stopped. Updates already started can still finish.";
+        for (const row of op.image_queue) {
+          if (row.phase === "waiting") row.phase = "not started";
+          else if (row.phase === "submitted") row.phase = "check app";
+        }
+      }
       return { ok: true, id, detail: op?.message || "cancelled", operation: op };
     },
     "/api/operations/dismiss": (url, init) => {
