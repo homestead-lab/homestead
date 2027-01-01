@@ -90,6 +90,26 @@ test("one risk is named in the singular, and the Summary opens Risks to review",
   assert.doesNotMatch(none.html(), /pw_blockers|Review \d+ risk/);
 });
 
+test("pausing single-copy backup storage needs its own consent on a normal restart", async () => {
+  const t = setup({ ...plan, requires_data_ack:true, store_pause:{claim:"lab/store", host:"host3"} });
+  await t.c.window.nodePowerReview("host1", "reboot");
+  assert.match(t.html(), /Backups and restores will be unavailable[\s\S]*lab\/store[\s\S]*host3/);
+  assert.match(confirmArea(t.html()), /id="pw_store"/);
+  typed(t);
+  t.fields["#pw_blockers"].checked = true;
+  t.fields["#pw_data"] = { checked:true };
+  t.c.window.nodePowerReady();
+  assert.equal(t.fields["#pw_execute"].disabled, true);
+  await t.c.window.nodePower("host1", "reboot");
+  assert.equal(t.sent.length, 0);
+  t.fields["#pw_store"] = { checked:true };
+  t.c.window.nodePowerReady();
+  assert.equal(t.fields["#pw_execute"].disabled, false);
+  await t.c.window.nodePower("host1", "reboot");
+  assert.equal(t.sent[0].body.accept_store_pause, true);
+  assert.equal(t.sent[0].body.force, false);
+});
+
 test("Restart stays disabled until the risks are accepted", async () => {
   const t = setup(plan);
   await t.c.window.nodePowerReview("host1", "reboot");

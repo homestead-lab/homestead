@@ -34,6 +34,11 @@ def _items(path, absent_ok=False):
     return KUBE.get_optional(path, read=lambda where: MAINTENANCE.items(kget, where))
 
 
+def single_copy_blocker(claim):
+    return (f"{claim} keeps one copy, on this host. Longhorn will not let the host drain: "
+            "give it a second copy in Volumes, or restart without draining (Force)")
+
+
 def _ready(node):
     return any(c.get("type") == "Ready" and c.get("status") == "True"
                for c in ((node.get("status") or {}).get("conditions") or []))
@@ -208,8 +213,7 @@ def plan(node, action, force=False, volume_names=(), after_drain=False):
                                 "while a volume is attached. It will not let the host drain: start what uses the volume "
                                 "so a second copy is built, or restart without draining (Force)")
                 elif v.get("copies_wanted") == 1:
-                    soft.append(f"{v['claim']} keeps one copy, on this host. Longhorn will not let the host drain: "
-                                "give it a second copy in Volumes, or restart without draining (Force)")
+                    soft.append(single_copy_blocker(v["claim"]))
                 else:
                     soft.append(f"{v['claim']}: this host holds its only complete copy. Longhorn will not let the host drain "
                                 "until another copy is rebuilt, so review again then.")
@@ -601,6 +605,13 @@ def _status(item):
         waiting = _returned(item, ref, now, "Host rebooted")
         if waiting:
             return waiting
+        plan = ref.get("plan") or {}
+        if plan.get("store_pause"):
+            import homestead_restart_downtime as DOWNTIME
+            if not DOWNTIME.store_returned(kget, plan):
+                if now - ref["returned_at"] > 600:
+                    return "failed", 90, "Host restarted. Check backup storage and its volume. Recovery could not be confirmed after 10 minutes."
+                return "running", 90, "Host restarted. Waiting for the backup service and its disk to be ready."
         volume_names = ref.get("volumes") or []
         if not volume_names:
             waiting = _allow_scheduling(item, ref)

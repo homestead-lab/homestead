@@ -73,6 +73,90 @@ class RestartTests(M.Base):
         self.assertTrue(self.send.call_args.kwargs["background"])
         self.assertEqual(plan["choices"], {"Deployment/lab/app": "move"})
 
+    def store_on_other_host(self):
+        d = POWER.DOWNTIME
+        ns, name = d.STORE.NS, d.STORE.NAME
+        claim = f"{ns}/{name}"
+        self.plan.update(ready=False, blockers=[POWER.POWER.single_copy_blocker(claim)])
+        self.plan["volumes"].append(dict(name="store", claim=claim, risk="unavailable", healthy_elsewhere=0,
+            healthy_here=True, last_copy_here=True, copies_wanted=1, detached=False))
+        self.objects[d.SETTING] = {"metadata":{"uid":"policy"}, "value":d.STRICT}
+        self.objects[d.LH + "/replicas"] = {"items":[{"metadata":{"uid":"replica"},
+            "spec":{"volumeName":"store", "nodeID":"h1", "diskID":"disk", "healthyAt":"yesterday"},
+            "status":{"currentState":"running"}}]}
+        disk = {"metadata":{"uid":"volume", "name":"store"}, "spec":{"numberOfReplicas":1},
+                "status":{"state":"attached", "robustness":"healthy", "currentNodeID":"h3"}}
+        self.objects[d.LH + "/volumes/store"] = disk
+        self.objects[d.LH + "/volumes"]["items"].append(disk)
+        base = f"/api/v1/namespaces/{ns}"
+        self.objects[base + "/persistentvolumeclaims/" + name] = {"metadata":{"uid":"pvc"},
+            "spec":{"volumeName":"store"}, "status":{"phase":"Bound"}}
+        def owner(kind, uid, obj):
+            return [dict(kind=kind, uid=uid, name=obj, controller=True, apiVersion="apps/v1")]
+        volumes = [{"persistentVolumeClaim":{"claimName":name}}]
+        pod = {"metadata":{"uid":"pod", "ownerReferences":owner("ReplicaSet","rs","store-rs")},
+               "spec":{"nodeName":"h3", "volumes":volumes}, "status":{"phase":"Running",
+               "conditions":[dict(type="Ready",status="True")]}}
+        self.objects[base + "/pods"] = {"items":[pod]}
+        apps = f"/apis/apps/v1/namespaces/{ns}"
+        self.objects[apps + "/replicasets/store-rs"] = {"metadata":{"uid":"rs",
+            "ownerReferences":owner("Deployment","dep",name)}}
+        self.objects[apps + "/deployments/" + name] = {"metadata":{"uid":"dep","generation":2,
+            "labels":{d.STORE.NAMES.key("managed"):"true"}}, "spec":{"replicas":1,
+            "template":{"spec":{"volumes":volumes}}}, "status":{"readyReplicas":1}}
+        self.busy = self.enterContext(mock.patch.object(d.STORE, "_store_busy", return_value=False))
+        self.permission = self.enterContext(mock.patch.object(d, "require_permission"))
+        self.key.update(unattended=True, owner_role="admin")
+        return self.objects[base + "/pods"]["items"]
+
+    def test_only_the_backup_service_waits_and_requires_separate_consent(self):
+        pods = self.store_on_other_host()
+        review = self.preview()
+        self.assertTrue(review["ready"], review)
+        self.assertEqual(review["store_pause"]["host"], "h3")
+        args = self.args()
+        self.assertTrue(self.call("restart_host", args, self.key)["isError"])
+        args["accept_store_pause"] = True
+        pods[0]["metadata"]["uid"] = "replacement"
+        self.assertTrue(self.call("restart_host", args, self.key)["isError"])
+        self.send.assert_not_called()
+        result = self.call("restart_host", dict(self.args(), accept_store_pause=True), self.key)
+        self.assertIn("job", result.get("structuredContent", {}), result)
+        self.permission.assert_called_once()
+        plan, force = self.send.call_args.args
+        self.assertFalse(force)
+        self.assertTrue(plan["managed_restart"])
+        self.assertEqual(plan["choices"][review["store_pause"]["workload"]], "wait")
+        self.assertEqual(plan["choices"]["Deployment/lab/app"], "move")
+        self.assertEqual(plan["downtime"]["store"]["pod_uid"], "replacement")
+        d = POWER.DOWNTIME
+        store = self.objects[f"/apis/apps/v1/namespaces/{d.STORE.NS}/deployments/{d.STORE.NAME}"]
+        store["metadata"]["generation"] += 2
+        store["status"]["observedGeneration"] = store["metadata"]["generation"]
+        self.assertFalse(d.store_returned(self.kget, plan))
+        pods[0]["metadata"]["uid"] = "resumed"
+        self.assertTrue(d.store_returned(self.kget, plan))
+        self.objects[d.LH + "/volumes/store"]["status"]["state"] = "detached"
+        self.assertFalse(d.store_returned(self.kget, plan))
+
+    def test_pause_never_overrides_a_second_consumer_busy_job_or_other_blocker(self):
+        pods = self.store_on_other_host()
+        self.jobs.return_value = [{"kind":"os-rollout", "status":"running"}]
+        self.assertFalse(self.preview()["ready"])
+        self.jobs.return_value = []
+        self.busy.return_value = True
+        self.assertFalse(self.preview()["ready"])
+        self.busy.return_value = False
+        self.plan["blockers"].append("Another volume is unsafe")
+        self.assertFalse(self.preview()["ready"])
+        self.plan["blockers"].pop()
+        pods.append(copy.deepcopy(pods[0]))
+        self.assertFalse(self.preview()["ready"])
+        pods.pop()
+        pods[0]["metadata"]["ownerReferences"][0]["uid"] = "different"
+        self.assertFalse(self.preview()["ready"])
+        self.send.assert_not_called()
+
     def test_cannot_force_shutdown_or_hide_copy_risk(self):
         args = self.args()
         for override in ({"confirm": "h2"}, {"force": True}, {"action": "poweroff"}, {"accept_reduced_redundancy": False}):

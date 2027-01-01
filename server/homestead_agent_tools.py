@@ -645,14 +645,19 @@ def _plan_host_restart(args, ctx):
         raise ToolError("Confirm the exact host name from preview_host_restart.")
     accept = args.get("accept_reduced_redundancy", False)
     local = args.get("accept_local_effects", False)
-    facts = MANAGED.validate(plan, _bound["kget"], args["review_token"], accept, local)
+    pause = args.get("accept_store_pause", False)
+    facts = MANAGED.validate(plan, _bound["kget"], args["review_token"], accept, local, pause)
     summary = {"action": f"Restart {node} after moving its workloads. "
                          f"{len(facts['one_copy_remaining'])} volumes will temporarily have one healthy copy."
                          + (" Temporary files will be removed and device access may be interrupted."
-                            if facts["local_effects"] else ""),
+                            if facts["local_effects"] else "")
+                         + (" Backups and restores pause until the host returns. Longhorn will temporarily allow "
+                            "stopped copies across the cluster during the drain. There is no spare backup disk copy."
+                            if pause else ""),
                **facts}
     body = {"node": node, "confirm": node, "action": "reboot", "review_token": plan["review_token"],
-            "managed_review": args["review_token"], "allow_data_risk": accept or local,
+            "managed_review": args["review_token"], "allow_data_risk": accept or local or pause,
+            **({"accept_store_pause": True} if pause else {}),
             "accept_reduced_redundancy": accept, "accept_local_effects": local,
             "choices": {item: "move" for item in facts["move"]}}
     return summary, body
@@ -896,13 +901,15 @@ TOOLS = [
          "A missing counter is unknown, not zero.",
          {"node": NAME_ARG}, ["node"], run=_get("/api/nodes/ports", {"node": "node"})),
     Tool("preview_host_restart", "Review a managed host restart", "read", READ,
-         "Check quorum, storage, workloads and blockers. Review one_copy_remaining and local_effects with the user. "
+         "Check quorum, storage, workloads and blockers. Review one_copy_remaining, local_effects and any store_pause with the user. "
          "Only an eligible host gets a review_token, valid for 30 minutes.",
          {"node": NAME_ARG}, ["node"], run=_preview_host_restart),
     Tool("restart_host", "Restart one host safely", "cluster:manage", DESTRUCTIVE,
          "Request an admin-approved managed restart using preview_host_restart. Confirm the exact node. "
-         "Only accept reduced redundancy with the user's approval. No forced restart, outage or shutdown. Follow get_job.",
+         "Require explicit approval for reduced redundancy and for pausing backups and restores with the temporary "
+         "cluster-wide stopped-copy rule. No forced restart, cluster outage or shutdown. Follow get_job.",
          {"node": NAME_ARG, "confirm": S, "review_token": S,
+          "accept_store_pause": {"type": "boolean", "description": "Only after approval to pause the single-copy backup store for this restart"},
           "accept_local_effects": {"type": "boolean", "description": "Only with user approval of the listed temporary file and device impacts"},
           "accept_reduced_redundancy": {"type": "boolean", "description": "Accept one surviving copy for the reviewed volumes until recovery"}},
          ["node", "confirm", "review_token"], role="admin", plan=_plan_host_restart, execute=_execute_host_restart),

@@ -296,6 +296,19 @@ From a node you can:
   tray;
 - reboot or shut it down, with an administrator's reviewed confirmation.
 
+### Restarting a host with the only copy of backup storage
+
+**Restart host** can offer to pause Homestead’s backup service for one restart,
+even when the service runs on another host. Backups and restores are unavailable
+until the host returns. If its disk fails, you could lose the backups on it.
+Wait for active transfers and host updates to finish before reviewing the restart.
+
+Confirm the pause separately from the risk to other volumes. Homestead stops
+the service and checks that its disk has detached. During the drain, Longhorn
+temporarily allows stopped copies across the cluster. Homestead must restore
+the original rule before sending the restart. It starts the service again when
+the host returns. Follow the restart in **Jobs**.
+
 ### If this host goes down
 
 **If this host goes down** in a host's actions works out, before anything

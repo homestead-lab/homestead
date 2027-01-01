@@ -1322,10 +1322,32 @@ def rollout_power_job(node, since):
     return ""
 
 
+def _store_option(plan):
+    """Only interactive restarts may offer this exception to the last-copy rule."""
+    claim = f"{DOWNTIME.STORE.NS}/{DOWNTIME.STORE.NAME}"
+    if (plan.get("action") != "reboot" or plan.get("force") or plan.get("planned_outage")
+            or plan.get("operation") or plan.get("cordoned") or plan.get("storage_unknown")
+            or plan.get("hard_blockers") or plan.get("drain_blockers") or plan.get("requires_blocker_ack")
+            or not plan.get("requires_data_ack") or plan.get("blockers") != [POWER.single_copy_blocker(claim)]):
+        return plan
+    unavailable = [v for v in plan["volumes"] if v.get("risk") == "unavailable"]
+    if len(unavailable) != 1 or unavailable[0].get("claim") != claim or unavailable[0].get("detached"):
+        return plan
+    try:
+        why = MANAGED.cluster_blocker(kget)
+        if not why:
+            return DOWNTIME.store_plan(kget, plan, unavailable[0])
+    except ValueError as error:
+        why = str(error)
+    except Exception:
+        why = "Cannot verify backup storage and cluster health. Check the host again."
+    return dict(plan, blockers=[why], overridable=[])
+
+
 def _plan(request):
     q = request.query
-    return power_plan_with_job(POWER.plan((q.get("node") or [""])[0], (q.get("action") or [""])[0],
-                                          force=(q.get("force") or [""])[0] == "1"))
+    return _store_option(power_plan_with_job(POWER.plan((q.get("node") or [""])[0], (q.get("action") or [""])[0],
+                                                       force=(q.get("force") or [""])[0] == "1")))
 
 
 DECLARED_HOURS = (1, 2, 4, 8, 24)
@@ -1367,14 +1389,19 @@ def _send_power(request):
     if running:
         return ROUTER.Reply(409, {"error": "A restart or shutdown of this host is still running. Follow it instead of sending another.",
                                   "operation": running})
-    power_plan = POWER.plan(b["node"], b["action"], force=force)
+    power_plan = _store_option(POWER.plan(b["node"], b["action"], force=force))
     if not power_plan["ready"]:
         return ROUTER.Reply(409, {"error": "; ".join(power_plan["blockers"]), "plan": power_plan})
     if b.get("review_token") != power_plan["review_token"]:
         return ROUTER.Reply(409, {"error": "The effect on the host changed. Review the plan again.", "plan": power_plan})
+    if bool(power_plan.get("store_pause")) != (b.get("accept_store_pause") is True):
+        return ROUTER.Reply(409, {"error": "Review and confirm the interruption to backup storage.", "plan": power_plan})
+    if power_plan.get("store_pause"):
+        DOWNTIME.require_permission(ksend)
+        power_plan["managed_restart"] = True
     if "managed_review" in b:
         facts = MANAGED.validate(power_plan, kget, b["managed_review"], b.get("accept_reduced_redundancy"),
-                                 b.get("accept_local_effects"))
+                                 b.get("accept_local_effects"), b.get("accept_store_pause"))
         if b.get("choices") != {item: "move" for item in facts["move"]}:
             raise ValueError("The workloads changed. Review the restart again.")
         power_plan["managed_restart"] = True

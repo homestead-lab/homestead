@@ -58,6 +58,31 @@ def longhorn_instance_manager(pod):
                 for o in meta.get("ownerReferences") or []))
 
 
+CONTROLLER_CERTS = ("/etc/ssl", "/etc/pki", "/etc/ca-certificates")
+
+
+def upgrade_certificates(pod, volume):
+    """Only the upgrade controller's read-only system trust directories may stay behind."""
+    path = (volume.get("hostPath") or {}).get("path")
+    if path not in CONTROLLER_CERTS:
+        return False
+    meta, spec = pod.get("metadata") or {}, pod.get("spec") or {}
+    app = "system-upgrade-controller"
+    containers = spec.get("containers") or []
+    if (meta.get("namespace") != "system-upgrade" or not meta.get("uid")
+            or len(containers) != 1 or spec.get("initContainers") or spec.get("ephemeralContainers")
+            or containers[0].get("name") != app or not volume.get("name")):
+        return False
+    image = containers[0].get("image", "").removeprefix("docker.io/")
+    mounts = [m for m in containers[0].get("volumeMounts") or [] if m.get("name") == volume["name"]]
+    return (image.startswith(("rancher/" + app + ":", "rancher/" + app + "@sha256:"))
+            and len(mounts) == 1 and mounts[0].get("mountPath") == path and mounts[0].get("readOnly") is True
+            and not mounts[0].get("subPath") and not mounts[0].get("subPathExpr")
+            and any(o.get("controller") is True and o.get("kind") == "ReplicaSet" and o.get("uid")
+                    and o.get("apiVersion") == "apps/v1" and o.get("name", "").startswith(app + "-")
+                    and meta.get("name", "").startswith(o["name"] + "-") for o in meta.get("ownerReferences") or []))
+
+
 def longhorn_csi_socket(pod, volume):
     """Only the Longhorn CSI controllers' socket directory, never a data path."""
     meta, spec = pod.get("metadata") or {}, pod.get("spec") or {}
@@ -282,5 +307,6 @@ def inventory(get, pods, namespace=None, draining=True):
                 storage.append({"pod": identity, "kind": kind, "source": source,
                                 **({"network_share": True} if share else {}),
                                 **({"csi_socket": True} if longhorn_csi_socket(pod, volume) else {}),
+                                **({"controller_certs": True} if upgrade_certificates(pod, volume) else {}),
                                 **({"instance_manager": True} if "hostPath" in volume and longhorn_instance_manager(pod) else {})})
     return {"budgets": rows, "local_storage": storage, "blockers": blockers, "waiting": waiting}

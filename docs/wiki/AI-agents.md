@@ -109,7 +109,7 @@ Tools come in three classes:
 | `get_job` | A background job by the id an action answered with | `read` | read |
 | `host_failure_forecast` | For every host: if it failed, whether the others would have room for what it runs, tier by tier, and how many StatefulSets would wait until their pod is deleted | `read` | read |
 | `get_host_network` | Check a host’s network links and transmit timeouts. A missing counter means the driver or probe did not report it. | `read` | read |
-| `preview_host_restart` | Review workloads, surviving copies, temporary files, host devices and blockers. Get separate approval for `accept_local_effects` and `accept_reduced_redundancy` when listed. Persistent local volumes still block the restart. | `read` | read |
+| `preview_host_restart` | Review workloads, surviving copies, temporary files, host devices and blockers. Get separate approval for `accept_local_effects` and `accept_reduced_redundancy` when listed. If `store_pause` appears, get explicit approval for `accept_store_pause` after explaining backup downtime and Longhorn’s temporary cluster-wide rule for stopped copies. Persistent local volumes still block the restart. | `read` | read |
 | `restart_host` | Restart one host using its exact name, confirmation and current review. Follow the returned job with `get_job` | `cluster:manage` | destructive |
 | `host_failure_preview` | One host: if it went down, what stops, waits or moves and where, and why - apps, StatefulSets, VMs, volumes at risk and addresses | `read` | read |
 | `list_jobs` | Background jobs, newest first: what runs, what finished and what failed | `read` | read |
