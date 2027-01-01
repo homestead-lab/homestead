@@ -538,8 +538,9 @@ by themselves.
 When you approve several container updates, **Jobs** shows one queue. You can
 close the page as soon as the job starts. Each app must be ready before the
 next one starts. **Cancel job** stops the remaining updates. An app already
-updating can still finish. If the queue stops, open the job to see which app
-needs attention and choose **Review remaining apps** to check the others again.
+updating can still finish. If the queue stops, choose **Review remaining apps**
+to check every app marked **Not started**, including the app that stopped the
+queue if its review changed before rollout. Apps that started are excluded.
 
 ### Automatic updates
 
@@ -1262,9 +1263,10 @@ The server rechecks capacity and update policy before applying the change.
 
 Start the container queue within the ten-minute review period. Homestead saves
 the approved order and checks the app, images, policy and capacity again before
-each update, even if earlier updates took longer than ten minutes. If the
-review changes, a rollout fails or readiness cannot be confirmed within 15
-minutes, the queue stops. Check Jobs before submitting another queue if the
+each update, even if earlier updates took longer than ten minutes. A warning
+that clears lets the queue continue. A new capacity warning, a blocked rollout,
+an app or image change, a rollout failure or a 15-minute wait for readiness
+stops the queue. Check Jobs before submitting another queue if the
 connection drops. Homestead's own upgrades across linked clusters still
 require keeping their review dialog open.
 

@@ -18,15 +18,32 @@ MARKER = NAMES.key("image-queue")
 
 
 def _key(context, capacity):
-    # Live RAM readings can change between steps. Keep host names, placement
-    # constraints and the rest of each warning intact.
+    # Original dev.17 tickets and jobs have just this combined fingerprint.
     warnings = sorted({re.sub(r"\d+(?:\.\d+)?%", "#%", w) for w in capacity["warnings"]})
     return JOURNAL.digest([REVIEW.review_form(context), warnings])
 
 
+def _checks(context, capacity):
+    # Keep the entire proposal bound. A warning clearing after an earlier
+    # rollout is safe. A new warning, including on another host, needs review.
+    # Ignore the live reading only, never the configured warning threshold.
+    def warning(scope, host, message):
+        normalized = re.sub(r"^projected RAM reaches [\d.]+% (?=\(warning at )", "projected RAM ", message)
+        return JOURNAL.digest([scope, host, normalized])
+
+    warnings = {warning("all", "", w) for w in capacity["warnings"]}
+    for scope, plan in (("after", capacity), ("overlap", capacity.get("rollout", {}).get("overlap") or {})):
+        for node in plan.get("candidates", []):
+            for message in node.get("warnings", []):
+                warnings.add(warning(scope, node["name"], message))
+    return {"app": JOURNAL.digest([context["uid"], context["settled"]]),
+            "proposal": JOURNAL.digest(REVIEW.review_form(context)), "warnings": sorted(warnings)}
+
+
 def ticket(body, context, capacity):
-    key = _key(context, capacity)
-    return {"key": key, "token": REVIEW.issue(body, {"image-queue": key})}
+    checks = _checks(context, capacity)
+    key = JOURNAL.digest(checks)
+    return {"key": key, "checks": checks, "token": REVIEW.issue(body, {"image-queue": key})}
 
 
 def _config(row):
@@ -61,7 +78,12 @@ def start(request):
             if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key) or not REVIEW.valid(
                     {**_config(row), "capacity_token": review.get("token")}, {"image-queue": key}):
                 raise ValueError(f"Review {ns}/{name} again. Its approval is missing, invalid or expired.")
-            items.append({"ns": ns, "name": name, "key": key, "phase": "waiting"})
+            item = {"ns": ns, "name": name, "key": key, "phase": "waiting"}
+            if "checks" in review:
+                if not isinstance(review["checks"], dict) or JOURNAL.digest(review["checks"]) != key:
+                    raise ValueError(f"Review {ns}/{name} again. Its checks do not match the approval.")
+                item["checks"] = review["checks"]
+            items.append(item)
     op = OPS.start("image-queue", f"Update {len(items)} apps", {"kind": "Containers"}, "/containers",
                    {"role": request.role, "items": items, "index": 0},
                    f"Waiting to update {items[0]['name']}.", unless=("image-queue",))
@@ -74,7 +96,14 @@ def view(item, out):
     for row in item["ref"]["items"]:
         phase = row["phase"]
         if out["status"] in ("cancelled", "failed"):
-            if phase == "waiting":
+            # Also recover dev.17 jobs. Every write has a persisted receipt
+            # first, even if Kubernetes never returned the result.
+            if phase == "failed" and not any(k in row for k in ("started", "spec", "uid")):
+                phase = "not started"
+                if out.get("message", "").endswith("The app, image or capacity review changed. Review the update again."):
+                    out["message"] = (f"{row['ns']}/{row['name']} was not updated. Its previous review no longer matches. "
+                                      "Choose Review remaining apps to check it again.")
+            elif phase == "waiting":
                 phase = "not started"
             elif phase == "submitted":
                 phase = "check app"
@@ -107,7 +136,20 @@ def _submit(item, row):
         if U.ROLLOUTS.progress(row["ns"], row["name"])["phase"] != "ready":
             raise ValueError("Another rollout is not ready yet.") from error
         return "current", "Already up to date."
-    if capacity["blocked"] or _key(context, capacity) != row["key"]:
+    if capacity["blocked"]:
+        raise ValueError("No host currently has room for this rollout or meets its requirements. Review remaining apps.")
+    if "checks" in row:
+        approved = row["checks"]
+        current_checks = _checks(context, capacity)
+        if JOURNAL.digest(approved) != row["key"]:
+            raise ValueError("The saved review could not be verified. Review remaining apps.")
+        if current_checks["app"] != approved["app"]:
+            raise ValueError("The app configuration changed. Review remaining apps.")
+        if current_checks["proposal"] != approved["proposal"]:
+            raise ValueError("The proposed image or rollback image changed. Review remaining apps.")
+        if set(current_checks["warnings"]).difference(approved["warnings"]):
+            raise ValueError("A new capacity warning needs your approval. Review remaining apps.")
+    elif _key(context, capacity) != row["key"]:
         raise ValueError("The app, image or capacity review changed. Review the update again.")
     current = prepared["current"]["metadata"]
     proposed = prepared["proposed"]
