@@ -71,13 +71,13 @@ async function setUpdateOwner(ns, name, by, here) {
   } catch (error) { toast(error.message, "bad"); }
 }
 
-function paintUpdateBadge(count, errors = 0) {
+function paintUpdateBadge(count) {
   const badge = $("#updateBadge");
   if (badge) {
     badge.textContent = count;
     badge.classList.toggle("hidden", !count);
   }
-  window.BELL = { ...(window.BELL || {}), images: count, errors };
+  window.BELL = { ...(window.BELL || {}), images: count };
   if (window.paintBell) paintBell();
 }
 
@@ -194,7 +194,7 @@ async function loadImageUpdates(force = false, quiet = false, only = "") {
     STATE.data.imageUpdates = report;
     STATE.data.imageUpdateMap = Object.fromEntries((report.workloads || [])
       .map(x => [updateKey(x.ns, x.name), x]));
-    paintUpdateBadge(report.updates || 0, report.errors || 0);
+    paintUpdateBadge(report.updates || 0);
     if (window.paintHomesteadNotice) paintHomesteadNotice();
     // Without storage, compared with what this page last saw: no failed check,
     // and no repeat of the same toast every quarter of an hour.
@@ -204,17 +204,18 @@ async function loadImageUpdates(force = false, quiet = false, only = "") {
       previousErrors = +(localStorage.getItem("homestead.update-errors") || 0);
     } catch (e) { /* this page's counts */ }
     const preferences = STATE.data.appSettings?.updates || {};
-    if (!quiet && preferences.notify_available !== false && report.updates > previous)
+    // A manual scan already gives one combined summary in checkImageUpdates.
+    if (!quiet && !force && preferences.notify_available !== false && report.updates > previous)
       toast(`${report.updates} container image update${report.updates === 1 ? "" : "s"} available`, "ok");
-    if (!quiet && preferences.notify_failures !== false && report.errors > previousErrors)
-      toast(`${report.errors} image registry check${report.errors === 1 ? " needs" : "s need"} attention`, "bad");
+    if (!quiet && !force && preferences.notify_failures !== false && report.errors > previousErrors)
+      toast(`${report.errors} image${report.errors === 1 ? "" : "s"} could not be checked. See Image updates for details.`, "warn");
     try {
       localStorage.setItem("homestead.update-count", report.updates || 0);
       localStorage.setItem("homestead.update-errors", report.errors || 0);
     } catch (e) { /* this visit only */ }
     return report;
   } catch (e) {
-    if (!quiet) toast("Image update check failed · " + e.message, "bad");
+    if (!quiet && force) toast("Could not check for image updates. " + e.message, "warn");
     return null;
   }
 }
@@ -271,12 +272,12 @@ window.imageUpdateCenter = async (force = false) => {
       return `<div class="settings-list-row update-center-row">${pick ? `<label class="update-pick" title="Select ${esc(w.name)}"><input class="update-select" type="checkbox" aria-label="Select ${esc(w.name)}" ${checked ? "checked" : ""} data-ns="${esc(w.ns)}" data-name="${esc(w.name)}" onchange="syncImageUpdateSelection()"><span></span></label>` : '<span class="update-pick-spacer"></span>'}<div><b>${esc(w.name)}</b> <span class="dim xs mono">${esc(w.ns)}</span>
         <div class="dim small update-candidate">${esc(updateVersions(w))}</div><div class="update-exact"></div>
         ${owner ? `<div class="dim xs">${esc(updateOwnerTip(owner))}</div>` : w.overridden?.by ? `<div class="dim xs" data-update-override>${esc(`The ${w.overridden.by} marks on it are ignored. Homestead updates it.`)}</div>` : ""}
-        ${failures.map(image => `<div class="updateerror">${esc(image.container)} · ${esc(image.error)}</div>`).join("")}</div>
+        ${failures.map(image => `<div class="image-check-warning">${esc(image.container)} · ${esc(image.error)}</div>`).join("")}</div>
         ${pick && !w.overridden?.by ? moreMenu([
           {label:"Open app", run:`openUpdateWorkload(${jsq(w.name)})`},
           {label:"Updated elsewhere…", need:"operator", run:`markUpdatesElsewhere(${jsq(w.ns)},${jsq(w.name)})`},
         ], `Actions for ${w.name}`) : `<div class="row">${owner ? updateOwnerPill(w) : !pick && w.available ? UI.chip("update available", "warn") : ""}
-        ${failures.length ? UI.chip("check failed", "bad") : ""}
+        ${failures.length ? UI.chip("Check unavailable", "warn") : ""}
         ${owner && !owner.detected ? `<button class="btn sm" data-need="operator" onclick="clearUpdatesElsewhere(${jsq(w.ns)},${jsq(w.name)})">Update here</button>`
           : !owner && w.available ? `<button class="btn sm" data-need="operator" onclick="markUpdatesElsewhere(${jsq(w.ns)},${jsq(w.name)})">Updated elsewhere…</button>` : ""}
         ${owner?.detected ? `<button class="btn sm" data-need="admin" onclick="overrideMarks(${jsq(w.ns)},${jsq(w.name)},${jsq(owner.by)})">Override marks…</button>`
@@ -295,7 +296,7 @@ window.imageUpdateCenter = async (force = false) => {
     ${available.length && !selectable ? UI.callout("info", "Updates are view only", policy.allows_install === false
       ? policyText : "An operator or admin can update these apps.") : ""}
     ${list(available)}
-    ${other.length ? UI.more(`Other apps · ${other.length}${failed ? ` · ${failed} failed check${failed === 1 ? "" : "s"}` : ""}`, list(other), !available.length) : ""}
+    ${other.length ? UI.more(`Other apps · ${other.length}${failed ? ` · ${failed} could not be checked` : ""}`, list(other), !available.length) : ""}
     ${elsewhere.length ? UI.more(`Updated elsewhere · ${elsewhere.length}`, list(elsewhere), !available.length, "image-elsewhere") : ""}
     ${affected.length ? "" : '<div class="empty small">Images are current and registry checks succeeded.</div>'}
     ${selectable ? `<div id="imageInlineReview" class="update-review" data-policy="${policyText}"></div>` : imageCenterActions()}</div>`, true);

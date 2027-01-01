@@ -404,9 +404,11 @@ since the review.
 metrics-server (k3s and RKE2 have it). **Settings → Homestead** shows **App
 usage history** with when it last read use and its last error.
 
-**A container runs but its update check failed.** The registry could not be
-reached or needs credentials; that container shows the error, and the others
-still show their updates.
+**A container runs but its image could not be checked.** Open **Image updates**
+to see the reason. If the registry is unavailable or rate limiting requests,
+wait and try **Check now** later. For an authentication error, check the
+registry credentials. These warnings stay out of the notification bell.
+Available updates and failed rollouts still appear there.
 
 ### An app Flux applies restarted twice
 

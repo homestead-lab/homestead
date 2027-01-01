@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
 const updateState = require("../web/js/update-state.js");
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function world() {
+function world(realChecks = false) {
   const sent = [];
   const fields = { "#imageCapacityApprove": { checked: false }, "#imageCapacityApply": { disabled: true }, "#modal": { classList: { contains: () => false } } };
   const ctx = { console, URLSearchParams, Map, Date, Promise, encodeURIComponent,
@@ -32,9 +32,73 @@ function world() {
   ctx.jsArg = s => JSON.stringify(String(s ?? "")); ctx.jsq = s => (ctx.esc || String)(ctx.jsArg(s));
   vm.runInContext(fs.readFileSync("web/js/ui.js", "utf8"), ctx);
   vm.runInContext(require("./helpers/workloads-source")(), ctx);
-  ctx.loadImageUpdates = async () => null; ctx.renderWorkloads = () => {};
+  if (!realChecks) ctx.loadImageUpdates = async () => null;
+  ctx.renderWorkloads = () => {};
   return { ctx, fields, sent };
 }
+
+test("a throttled registry stays in Image updates and never lights the bell", async () => {
+  const {ctx, fields} = world(true);
+  const toasts = [], labels = {}, flags = {};
+  vm.runInContext(fs.readFileSync("web/js/homestead-update.js", "utf8"), ctx);
+  ctx.homesteadUpdates = () => ({ waiting: [] });
+  ctx.paintHomesteadNotice = null;
+  ctx.icon = () => "";
+  ctx.plural = (n, name) => n + " " + name + (n === 1 ? "" : "s");
+  ctx.toast = (msg, kind) => toasts.push(kind);
+  ctx.morph = (host, next) => { host.innerHTML = next.innerHTML; };
+  fields["#bell"] = { classList: { toggle: (name, on) => { flags[name] = on; } },
+    querySelector: () => ({ setAttribute: (name, value) => { labels[name] = value; } }) };
+  fields["#bellCount"] = { classList: { toggle() {} } };
+  const pop = fields["#bellPop"] = { cloneNode: () => ({}) };
+  ctx.api = async () => ({ updates: 0, errors: 1, workloads: [
+    {ns:"lab", name:"app", images:[{container:"app", error:"429 Too many requests <detail>"}]}] });
+  await ctx.loadImageUpdates();
+  await ctx.loadImageUpdates();
+  assert.deepEqual(toasts, ["warn"]);
+  assert.equal(flags["has-news"], false);
+  assert.equal(labels["aria-label"], "Notifications: Nothing needs attention");
+  assert.match(pop.innerHTML, /Nothing needs attention/);
+  await ctx.imageUpdateCenter();
+  const html = fields["#mbody"].innerHTML;
+  assert.match(html, /image-check-warning.*429 Too many requests &lt;detail>/);
+  assert.match(html, /warn[^>]*>Check unavailable/);
+  assert.doesNotMatch(html, /<detail>|updateerror|class="update-select"/);
+  ctx.STATE.data.operations = [{id:"app", title:"Update app", status:"failed"}];
+  ctx.paintUpdateBadge(2, 1);
+  assert.equal(fields["#bellCount"].textContent, 3);
+  assert.match(pop.innerHTML, /2 container updates.*Update app failed/);
+  assert.doesNotMatch(pop.innerHTML + labels["data-tip"], /check|429/);
+});
+
+test("unavailable Homestead images never produce a false up-to-date message here or on a linked cluster", async () => {
+  const {ctx} = world(true), toasts = [];
+  vm.runInContext(fs.readFileSync("web/js/homestead-update.js", "utf8"), ctx);
+  ctx.FLEET = {view:{linked:true, members:[{id:"remote", name:"Remote", reachable:true}]}};
+  ctx.toast = (msg, kind) => toasts.push([msg, kind]);
+  ctx.api = async () => ({workloads:[{homestead:"self", images:[{error:"Registry timeout"}]}]});
+  await ctx.homesteadUpdateCheck();
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0][1], "warn");
+  assert.doesNotMatch(toasts[0][0], /up to date/i);
+  assert.match(ctx.fleetUpdateRows(), /Check unavailable/);
+});
+
+test("muted registry warnings and manual checks do not create duplicate messages", async () => {
+  const {ctx} = world(true), toasts = [];
+  ctx.toast = (msg, kind) => toasts.push(kind);
+  ctx.STATE.data.appSettings = {updates:{notify_failures:false}};
+  ctx.api = async () => ({updates:0,errors:1,workloads:[]});
+  await ctx.loadImageUpdates();
+  ctx.STATE.data.appSettings.updates.notify_failures = true;
+  ctx.api = async () => ({updates:0,errors:2,workloads:[]});
+  await ctx.loadImageUpdates(true);
+  ctx.api = async () => { throw new Error("Unavailable"); };
+  await ctx.loadImageUpdates();
+  assert.deepEqual(toasts, []);
+  await ctx.loadImageUpdates(true);
+  assert.deepEqual(toasts, ["warn"]);
+});
 
 async function completedUpdate(closeEarly) {
   const w = world();

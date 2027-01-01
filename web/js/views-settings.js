@@ -251,7 +251,7 @@ async function viewSettings() {
               <option value="maintenance_window" ${updates.policy === "maintenance_window" ? "selected" : ""}>Maintenance window, update when approved in the window</option>
             </select>`)}
           ${settingRow("Notify about new images", "", `<label class="toggle"><input id="set_notify_available" type="checkbox" ${updates.notify_available !== false ? "checked" : ""} ${can("admin") ? "" : "disabled"}><span></span></label>`)}
-          ${settingRow("Notify when an image check fails", "", `<label class="toggle"><input id="set_notify_failures" type="checkbox" ${updates.notify_failures !== false ? "checked" : ""} ${can("admin") ? "" : "disabled"}><span></span></label>`)}
+          ${settingRow("Show a brief warning when images can’t be checked", "Details stay in Image updates.", `<label class="toggle"><input id="set_notify_failures" type="checkbox" ${updates.notify_failures !== false ? "checked" : ""} ${can("admin") ? "" : "disabled"}><span></span></label>`)}
           ${settingRow("Update window", `<span id="set_update_window">${esc(updateWindowText(maintenance))}</span>` + (updates.policy === "maintenance_window" ? ""
             : `<div class="dim xs">${updates.policy === "notify_only" ? "No image is installed while the policy is Notify only, including for apps set to update themselves. Moving apps back after a host returns still uses this window, if that is turned on."
               : "Approved app updates start immediately. Automatic updates use this window."}</div>`),
