@@ -700,7 +700,9 @@
     },
     "/api/image-updates/queue": (url, init) => {
       const {items} = JSON.parse(init.body);
-      const jobs = responses["/api/operations"]();
+      // Scenarios can project a copy of the list. Update the underlying jobs.
+      if (!window.__demoOps) responses["/api/operations"]();
+      const jobs = window.__demoOps;
       const rows = items.map(({ns, name}) => ({ns, name, phase:"waiting"}));
       const operation = {id:"apps-" + Date.now(), kind:"image-queue", title:`Update ${rows.length} apps`,
         resource:{kind:"Containers"}, href:"/containers", image_queue:rows, started_at:new Date().toISOString(),

@@ -36,9 +36,9 @@ function fmWhen(seconds) {
 // An earlier year's full timestamp overflows the Modified column. Keep
 // the exact local time on hover and in the side-by-side restore review.
 function fmModified(seconds) {
-  const date = new Date(seconds * 1000);
-  if (!seconds || !Number.isFinite(date.getTime()) || date.getFullYear() === new Date().getFullYear()) return fmWhen(seconds);
-  return `<time title="${esc(fmWhen(seconds))}">${date.toLocaleDateString("sv-SE")}</time>`;
+  if (!seconds) return "";
+  const short = fmtAt(seconds, {compact:true}), full = fmWhen(seconds);
+  return short === full ? full : `<time title="${esc(full)}">${esc(short)}</time>`;
 }
 
 /* The helper opens a volume on the node it is attached to, beside the app
