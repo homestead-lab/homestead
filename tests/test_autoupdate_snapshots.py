@@ -22,6 +22,7 @@ import homestead_update_checks as CHECKS
 import homestead_update_registry as REGISTRY
 import homestead_updates as UPDATES
 from fakes.snapshot_space import with_space
+from homestead_recovery_space import BASE
 from rebind import keep_bound
 from test_job_cancel import OPS, Store
 
@@ -479,6 +480,58 @@ class SnapshotsFirst(Store):
         self.assertIsNone(self.pick("sha256:one")[0], "each try would leave one more snapshot behind")
         self.assertIsNotNone(self.pick("sha256:two")[0])
         self.now += 4000
+        self.assertIsNotNone(self.pick("sha256:one")[0])
+
+    def test_a_snapshot_refused_for_a_full_disk_waits_for_the_next_window(self):
+        # Homestead's own check refuses it before Longhorn is asked, so a try a minute would fail the same way.
+        _, offered = self.pick("sha256:one")
+        full = with_space(K.kget)
+
+        def read(path, *args, **kwargs):
+            got = full(path, *args, **kwargs)
+            if path == BASE + "/nodes":
+                got["items"][0]["status"]["diskStatus"]["x"]["storageAvailable"] = 10
+            return got
+        self.start(offered=offered, window_closes=self.now + 3600)
+        with mock.patch.object(LH, "kget", read):
+            self.stopped(self.round(), "must be above 20%", "not tried again for this app until the update window closes")
+        self.assertEqual([], self.asked_for())
+        self.assertIsNone(self.pick("sha256:one")[0])
+        self.assertIsNotNone(self.pick("sha256:two")[0])
+        self.now += 4000
+        self.assertIsNotNone(self.pick("sha256:one")[0])
+
+    def test_a_stuck_share_waits_for_the_next_window(self):
+        _, offered = self.pick("sha256:one")
+        self.start(offered=offered, window_closes=self.now + 3600)
+        with mock.patch.object(AU, "_claims_volumes", side_effect=AU.SHARE_HEALTH.Blocked("web-a may block new connections.")):
+            self.stopped(self.round(), "may block new connections", "not tried again")
+        self.assertIsNone(self.pick("sha256:one")[0])
+
+    def test_a_share_found_stuck_just_before_the_install_waits_too(self):
+        _, offered = self.pick("sha256:one")
+        self.start(offered=offered, window_closes=self.now + 3600)
+        self.round()
+        self.ready(0, 1)
+        self.round()
+        with mock.patch.object(self.updates, "prepare_update", side_effect=AU.SHARE_HEALTH.Blocked("web-a may block new connections.")):
+            self.stopped(self.round(), "may block new connections. While this job", "not tried again")
+        self.assertIsNone(self.pick("sha256:one")[0])
+
+    def test_a_snapshot_paused_for_a_storage_recovery_is_tried_again_soon(self):
+        _, offered = self.pick("sha256:one")
+        self.start(offered=offered, window_closes=self.now + 3600)
+        with mock.patch.object(LH_VOLUMES.RECOVERY_SPACE, "policy", return_value=(25, 20, {"phase": "open"})):
+            item = self.round()
+        self.stopped(item, "while storage recovers")
+        self.assertNotIn("not tried again", item["message"])
+        self.assertIsNotNone(self.pick("sha256:one")[0])
+
+    def test_a_disk_check_that_could_not_be_read_is_tried_again_soon(self):
+        _, offered = self.pick("sha256:one")
+        self.start(offered=offered, window_closes=self.now + 3600)
+        with mock.patch.object(LH, "kget", side_effect=AU.KUBE.Incomplete("Refresh and try again.")):
+            self.assertNotIn("not tried again", self.round()["message"])
         self.assertIsNotNone(self.pick("sha256:one")[0])
 
     def test_a_snapshot_longhorn_refused_is_tried_again_soon_as_before(self):

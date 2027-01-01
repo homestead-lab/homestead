@@ -550,8 +550,9 @@ never while the cluster policy is notify only - Homestead takes one such app at
 a time that has an update waiting, and:
 
 1. snapshots each of its Longhorn volumes and waits until every snapshot is
-   ready, for up to 10 minutes. If one fails or is not ready by then, nothing
-   is updated, and the job says which volume. Homestead tries again in the next
+   ready, for up to 10 minutes. If one fails, is refused because a disk is too
+   full or shared storage is stuck, or is not ready by then, nothing is
+   updated, and the job says which volume. Homestead tries again in the next
    window, or sooner if a newer update appears. If you stop or remove the app,
    change its image or switch its automatic updates off meanwhile, nothing is
    updated either, and that does not raise an alert;

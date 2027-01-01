@@ -677,6 +677,8 @@ def _view_auto_update(item, out):
                           # What it was to install and when its window closes: a cancelled one is not
                           # started again in that window (homestead_autoupdate.pick, #1716).
                           "offered": ref.get("offered") or [], "window_closes": ref.get("window_closes") or 0}
+    if ref.get("refused"):
+        out["auto_update"]["refused"] = True
 
 
 def _view_node_power(item, out):

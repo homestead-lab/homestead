@@ -180,6 +180,10 @@ def tick(read, send, pressure, now=None):
     _restore(read, send, item, state)
 
 
+class NoSpace(ValueError):
+    """A snapshot refused for the volume's own disks: asking again soon gets the same answer."""
+
+
 def guard_snapshot(read, volume):
     normal, _, state = policy(read(SETTING))
     if state:
@@ -191,11 +195,11 @@ def guard_snapshot(read, volume):
     replicas = [r["spec"] for r in KUBE.items(BASE + "/replicas" + scope, read=read)
                 if r.get("spec", {}).get("volumeName") == volume and not r["spec"].get("failedAt")]
     if not replicas:
-        raise ValueError("Cannot check the volume copies before taking a snapshot.")
+        raise NoSpace("Cannot check the volume copies before taking a snapshot.")
     for r in replicas:
         disk = disks.get((r.get("nodeID"), r.get("diskID"))) or {}
         size, free = disk.get("storageMaximum"), disk.get("storageAvailable")
         if not size or free is None:
-            raise ValueError("Cannot confirm disk space for this snapshot. Check Storage overview.")
+            raise NoSpace("Cannot confirm disk space for this snapshot. Check Storage overview.")
         if free * 100 <= size * normal:
-            raise ValueError(f"Snapshot paused. Free space on {r['nodeID']} must be above {normal}%. Check Storage overview.")
+            raise NoSpace(f"Snapshot paused. Free space on {r['nodeID']} must be above {normal}%. Check Storage overview.")

@@ -37,6 +37,7 @@ import time
 import homestead_job_errors as ERRORS
 import homestead_kube as KUBE
 import homestead_longhorn as LH
+import homestead_recovery_space as RECOVERY_SPACE
 import homestead_schedules as SCHEDULES
 import homestead_share_health as SHARE_HEALTH
 import homestead_start_order as START_ORDER
@@ -124,17 +125,18 @@ def offered(report, ns, name):
                   for i in entry.get("images") or [] if i.get("available"))
 
 
-def _failed_for_this_window(status, phase, rows):
+def _failed_for_this_window(status, phase, rows, refused=False):
     """Whether a job failed in a way that trying the same update again soon would
-    only repeat: it was rolled back, or stopped on a snapshot Longhorn had already
-    taken on (each try leaves another snapshot behind)."""
-    return status == "failed" and (phase in ("rolling-back", "rolled-back")
+    only repeat: it was rolled back, stopped on a snapshot Longhorn had already
+    taken on (each try leaves another snapshot behind), or Homestead's own check
+    refused the snapshot, such as for a full disk or a share that is stuck."""
+    return status == "failed" and (phase in ("rolling-back", "rolled-back") or refused
                                    or phase == "snapshotting" and any(row.get("asked") for row in rows or []))
 
 
 def _held_said(ref, now):
     """That a job which just failed holds its update off, for its message, or ""."""
-    return _until_said(ref, now) if _failed_for_this_window("failed", ref.get("phase"), ref.get("snapshots")) else ""
+    return _until_said(ref, now) if _failed_for_this_window("failed", ref.get("phase"), ref.get("snapshots"), ref.get("refused")) else ""
 
 
 def _until_said(ref, now):
@@ -146,15 +148,15 @@ def _until_said(ref, now):
 
 def _held_here(operations, report, w, now):
     """Whether a person cancelled this app's update in this opening of the
-    window (#1716), or it stopped because a snapshot did not become ready
-    or it was rolled back (#1861), and the same update still waits: it is not
+    window (#1716), or it stopped because a snapshot was refused or did
+    not become ready or it was rolled back (#1861), and the same update still waits: it is not
     started again until the window closes or a newer update appears. A person can
     install it at any time."""
     said = offered(report, w["ns"], w["name"])
     for o in operations or []:
         view = o.get("auto_update") or {}
         if (o.get("kind") == KIND and (o.get("status") == "cancelled" and view.get("phase") != CALLED_OFF or _failed_for_this_window(
-                    o.get("status"), view.get("phase"), view.get("snapshots")))
+                    o.get("status"), view.get("phase"), view.get("snapshots"), view.get("refused")))
                 and (view.get("namespace"), view.get("name")) == (w["ns"], w["name"])
                 and (view.get("window_closes") or 0) > now and view.get("offered") == said):
             return True
@@ -258,7 +260,10 @@ def _take_snapshots(ref, to, now):
         except Exception as error:
             # One that is there already was asked for before a restart; it is looked at like any other.
             if "409" not in str(error) and "already exists" not in str(error).lower():
-                return _not_updated(ref, now, f"the snapshot of {row['claim']} could not be made ({str(error)[:160]})")
+                # A full disk stays full for a while. Anything else, such as a request that failed
+                # or a storage recovery that is running, is tried again soon.
+                ref["refused"] = isinstance(error, RECOVERY_SPACE.NoSpace)
+                return _not_updated(ref, now, f"the snapshot of {row['claim']} could not be made ({str(error)[:160].rstrip('.')})")
         row["asked"] = True
     if asking:
         to("snapshotting")          # the wait counts from here
@@ -477,7 +482,8 @@ def resolve(item, checkpoint, now=None):
         try:
             volumes = _claims_volumes(ns, claims)
         except SHARE_HEALTH.Blocked as error:
-            return "failed", 0, str(error)
+            ref["refused"] = True
+            return _not_updated(ref, now, str(error).rstrip("."))
         planned = [{"claim": c, "volume": v, "snapshot": _snapshot_name(item, i)} for i, (c, v) in enumerate(volumes)]
         to("snapshotting", snapshots=planned, skipped=[c for c in claims if c not in {p["claim"] for p in planned}],
            images=_images(dep), uid=dep["metadata"].get("uid", ""))
@@ -516,6 +522,9 @@ def resolve(item, checkpoint, now=None):
                     return _call_off(ref, why)
             if not isinstance(error, ValueError):
                 raise
+            if isinstance(error, SHARE_HEALTH.Blocked):
+                ref["refused"] = True       # each try would leave its snapshots behind
+                return "failed", 25, _not_updated(ref, now, str(error)[:200].rstrip("."))[2]
             return "failed", 25, f"Nothing was updated: {str(error)[:200]}"
         # The app as it is now. The install below is refused if it changes after this
         # read (its resourceVersion), and the next round looks again.
