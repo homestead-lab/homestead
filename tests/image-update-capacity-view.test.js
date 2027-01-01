@@ -148,6 +148,30 @@ test("a lost start response does not fall back to browser updates", async () => 
   assert.deepEqual(sent.slice(2).map(r=>r.path), ["/api/image-updates/queue"]);
 });
 
+test("a fresh review names the host that triggered a memory warning during overlap", () => {
+  const {ctx} = setup();
+  const warnings = ["projected RAM reaches 90.3% (warning at 90%)", "less than 1.5 GiB host reserve remains"];
+  const capacity = {warnings, candidates:[{name:"other"}],
+    rollout:{overlap:{candidates:[{name:"host-a", warnings}]}}};
+  const messages = ctx.groupedConcerns([{config:{name:"web"}, preview:{capacity}}]);
+  assert.match(messages[0], /host-a may reach 90.3% memory use/);
+  assert.match(messages[1], /host-a may have less than 1.5 GiB/);
+  assert.doesNotMatch(messages.join(" "), /other/);
+});
+
+test("Jobs explains a memory wait without reporting a failed update", () => {
+  const {ctx, fields} = setup();
+  fields["#jobSummary"] = {};
+  ctx.icon = () => "";
+  vm.runInContext(fs.readFileSync("web/js/operations.js","utf8"),ctx);
+  const card = ctx.operationCard({id:"q",kind:"image-queue",title:"Update 2 apps",status:"running",
+    message:"host-a may reach 90.3% memory use",image_queue:[
+      {name:"web",ns:"lab",phase:"memory"},{name:"db",ns:"lab",phase:"waiting"}]});
+  assert.match(card,/Waiting for memory/);
+  assert.match(card,/host-a may reach 90.3%/);
+  assert.doesNotMatch(card,/Update failed|Review remaining apps/);
+});
+
 test("Jobs shows per-app results and reviews only apps never started", async () => {
   const {ctx, fields} = setup();
   fields["#jobSummary"] = {};

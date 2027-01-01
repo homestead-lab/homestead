@@ -255,6 +255,7 @@ window.skipOsWait = async monitor => {
 function imageQueueProgress(rows) {
   if (!rows?.length) return "";
   const labels = {ready:["Updated","ok"], current:["Up to date","ok"], submitted:["Updating","info"],
+    memory:["Waiting for memory","warn"],
     waiting:["Waiting","neutral"], failed:["Update failed","bad"], "not started":["Not started","neutral"], "check app":["Check app","warn"]};
   return `<ol class="job-apps">${rows.map(row => {
     const [label, tone] = labels[row.phase] || ["Unknown","neutral"];

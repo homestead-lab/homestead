@@ -110,12 +110,22 @@ const UNCHANGED_BY_UPDATE = new RegExp([
   /^Host networking may use ports that are not declared\./, /^host networking may use undeclared host listeners/,
 ].map(re => re.source).join("|"));
 const updateConcerns = plan => capacityNotes(plan).concerns.filter(text => !UNCHANGED_BY_UPDATE.test(text));
+function imageMemoryWarning(plan, message) {
+  const ram = message.match(/^projected RAM reaches ([\d.]+)% \(warning at ([\d.]+)%\)$/);
+  const reserve = message.match(/^less than ([\d.]+) GiB host reserve remains$/);
+  if (!ram && !reserve) return message;
+  const candidates = [...(plan.candidates || []), ...(plan.rollout?.overlap?.candidates || [])];
+  const hosts = [...new Set(candidates.filter(node => node.warnings?.includes(message)).map(node => node.name))];
+  if (!hosts.length) return message;
+  return ram ? `${hosts.join(", ")} may reach ${ram[1]}% memory use (warning at ${ram[2]}%).`
+    : `${hosts.join(", ")} may have less than ${reserve[1]} GiB of memory free.`;
+}
 function groupedConcerns(rows) {
   const byText = new Map();
   const blocked = rows.some(row => row.preview.capacity.blocked);
   rows.forEach(({config, preview}) => {
     const messages = blocked ? (preview.capacity.blocked ? [imagePlacementBlocker(preview.capacity)] : [])
-      : updateConcerns(preview.capacity);
+      : updateConcerns(preview.capacity).map(text => imageMemoryWarning(preview.capacity, text));
     const who = config.clusterName ? `${config.clusterName} · ${config.name}` : config.name;
     new Set(messages).forEach(text => {
       if (!byText.has(text)) byText.set(text, []);
@@ -730,7 +740,7 @@ window.jobLogs = (ns, job) => openLogs(job, `/api/logs?ns=${encodeURIComponent(n
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   shortImage, imageVersion, imageChangeWords, imagePlacementBlocker, UNCHANGED_BY_UPDATE, updateConcerns,
-  groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, backgroundUpdates, restartsHomestead, rolloutChanged,
+  imageMemoryWarning, groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, backgroundUpdates, restartsHomestead, rolloutChanged,
   IMAGE_REVIEW_OPEN, imageUpdateLabel, imageReviewLive, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
   asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutReadiness, rolloutStages, rolloutMarkup
 };

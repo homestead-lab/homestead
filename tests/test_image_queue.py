@@ -132,12 +132,73 @@ class QueueTests(unittest.TestCase):
         self.assertEqual("submitted", self.step()["image_queue"][1]["phase"])
         self.assertEqual(["shared", "other"], self.writes)
 
-    def test_new_memory_warning_stops_before_write_and_includes_app_in_review(self):
+    def test_persistent_memory_warning_waits_then_includes_app_in_review(self):
         self.start()
         self.nodes[0]["mem_used_gb"] = 26
-        job = self.step()
-        self.assertIn("new capacity warning", job["message"])
+        start = queue.time.time()
+        with patch.object(queue.time, "time", return_value=start) as clock:
+            job = self.step()
+            self.assertEqual("running", job["status"])
+            self.assertEqual("memory", job["image_queue"][0]["phase"])
+            self.assertIn("a may reach 96.9%", job["message"])
+            for elapsed in (30, 60):
+                clock.return_value = start + elapsed
+                self.assertEqual("running", self.step()["status"])
+            clock.return_value = start + 90
+            job = self.step()
+        self.assertEqual("failed", job["status"])
+        self.assertIn("Review remaining apps", job["message"])
         self.assertEqual(["not started", "not started"], [r["phase"] for r in job["image_queue"]])
+        self.assertFalse(self.writes)
+
+    def test_small_memory_spike_clears_and_queue_rechecks_before_one_write(self):
+        import homestead_cluster_server as cluster
+        self.enterContext(patch.dict(cluster.get_app_settings()["thresholds"]["memory"], critical=90))
+        self.nodes[0].update(mem_cap_gb=15, mem_used_gb=13.2)
+        resources = self.current["spec"]["template"]["spec"]["containers"][0]["resources"]
+        resources["requests"]["memory"] = resources["limits"]["memory"] = "256Mi"
+        self.rows[0]["queue_review"] = updates.preview_image_update(self.body)["queue_review"]
+        self.start()
+        self.nodes[0]["mem_used_gb"] = 13.3
+        start = queue.time.time()
+        with patch.object(queue.time, "time", return_value=start) as clock:
+            job = self.step()
+            self.assertIn("90.3%", job["message"])
+            self.assertFalse(self.writes)
+            self.nodes[0]["mem_used_gb"] = 13.2
+            clock.return_value = start + 29
+            with patch.object(updates.ROLLOUTS, "prepare_update") as lookup:
+                self.assertEqual("memory", self.step()["image_queue"][0]["phase"])
+                lookup.assert_not_called()
+            clock.return_value = start + 30
+            self.assertEqual("submitted", self.step()["image_queue"][0]["phase"])
+            self.step()
+        self.assertEqual(["shared"], self.writes)
+
+    def test_changed_image_during_memory_wait_still_needs_approval(self):
+        self.start()
+        self.nodes[0]["mem_used_gb"] = 26
+        self.assertEqual("memory", self.step()["image_queue"][0]["phase"])
+        self.nodes[0]["mem_used_gb"] = 5
+        self.digest = "sha256:" + "c" * 64
+        with patch.object(queue.time, "time", return_value=queue.time.time() + 31):
+            self.assertIn("image changed", self.step()["message"])
+        self.assertFalse(self.writes)
+
+    def test_cancel_during_memory_wait_keeps_all_unstarted_apps(self):
+        job = self.start()
+        self.nodes[0]["mem_used_gb"] = 26
+        self.assertEqual("memory", self.step()["image_queue"][0]["phase"])
+        ops.cancel(job["id"])
+        self.assertEqual(["not started", "not started"], [r["phase"] for r in self.step()["image_queue"]])
+        self.assertFalse(self.writes)
+
+    def test_unavailable_metrics_require_review_immediately(self):
+        self.start()
+        self.nodes[0]["mem_metrics_available"] = False
+        job = self.step()
+        self.assertEqual("failed", job["status"])
+        self.assertIn("a · live memory usage is unavailable", job["message"])
         self.assertFalse(self.writes)
 
     def test_live_reading_can_change_but_host_and_warning_threshold_stay_bound(self):
