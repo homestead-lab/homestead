@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import homestead_operations as OPS
+import homestead_image_queue as IMAGE_QUEUE
 import homestead_routes as ROUTER
 import homestead_forced as FORCED
 
@@ -268,6 +269,7 @@ ROUTES = {
     ("POST", "/api/image-updates/mode"): ("operator", lambda request: set_update_mode(request.body)),
     ("POST", "/api/image-updates/channel"): ("admin", _set_channel),
     ("POST", "/api/image-updates/preview"): ("operator", _preview),
+    ("POST", "/api/image-updates/queue"): ("operator", IMAGE_QUEUE.start),
     ("POST", "/api/image-updates/managed"): ("operator", _set_managed),
     ("POST", "/api/image-updates/apply"): ("operator", lambda request: _apply(request, "update")),
     ("POST", "/api/image-updates/rollback"): ("operator", lambda request: _apply(request, "rollback")),

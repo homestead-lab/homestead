@@ -252,16 +252,33 @@ window.skipOsWait = async monitor => {
   refreshOperations(true);
 };
 
+function imageQueueProgress(rows) {
+  if (!rows?.length) return "";
+  const labels = {ready:["Updated","ok"], current:["Up to date","ok"], submitted:["Updating","info"],
+    waiting:["Waiting","neutral"], failed:["Update failed","bad"], "not started":["Not started","neutral"], "check app":["Check app","warn"]};
+  return `<ol class="job-apps">${rows.map(row => {
+    const [label, tone] = labels[row.phase] || ["Unknown","neutral"];
+    return `<li><span><b>${esc(row.name)}</b> <small>${esc(row.ns)}</small></span>${UI.chip(label, tone)}</li>`;
+  }).join("")}</ol>`;
+}
+window.reviewRemainingApps = id => {
+  const rows = STATE.data.operations?.find(job => job.id === id)?.image_queue || [];
+  const apps = rows.filter(row => row.phase === "not started").map(({ns, name}) => ({ns, name}));
+  if (apps.length) return reviewImageActions(apps);
+};
 function operationCard(operation, previous) { return `<article class="jobitem${operation.move ? " combo-job" : ""}" data-operation="${esc(operation.id)}">
     <div class="jobitemtop"><div><b>${UI.statusDot(({succeeded:"ok",failed:"bad",cancelled:"neutral"})[operation.status] || "warn")}${esc(operation.title)}</b>
-      <span>${operation.move?.phase === "preparing" ? "Before step 1 · Storage checks" : operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
+      <span>${operation.image_queue ? `${operation.image_queue.filter(row => ["ready","current"].includes(row.phase)).length} of ${operation.image_queue.length} complete${operationActive(operation) ? " · You can close this page" : ""}`
+        : operation.move?.phase === "preparing" ? "Before step 1 · Storage checks" : operation.move ? `${esc(operation.move.completed)} of ${operation.move.steps.length} steps complete` : esc(operation.resource?.namespace ? operation.resource.namespace + " · " : "") + esc(operation.resource?.kind || operation.kind)}</span></div>
       ${UI.chip(moveNeedsAttention(operation) ? "Paused" : operation.status, operationTone(operation.status))}</div>
     ${moveProgress(operation, previous)}
+    ${imageQueueProgress(operation.image_queue)}
     ${!operation.move && operation.progress != null && Number.isFinite(Number(operation.progress)) ? `<div class="jobmeter" role="progressbar" aria-label="Reported progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.max(0, Math.min(100, Number(operation.progress)))}"><span class="${operation.status === "failed" ? "failed" : ""}" style="width:${Math.max(0, Math.min(100, Number(operation.progress)))}%"></span></div>` : ""}
     <div class="jobfoot"><span>${operation.move && operationActive(operation) ? "" : esc(operation.message || "")}</span><span>${operationAge(operation.finished_at || operation.started_at)}</span></div>
     ${operation.kind === "os-rollout" && operation.status === "running" && operation.cancellable !== false
       ? osMonitoringAction(operation.os_monitoring) : ""}
     <div class="jobactions">
+      ${operation.image_queue?.some(row => row.phase === "not started") ? `<button class="btn sm" data-need="operator" onclick="reviewRemainingApps(${jsq(operation.id)})">Review remaining apps</button>` : ""}
       <span class="jobactions-side"><button class="btn sm" data-tip="Every step the job has taken, and the output of the process doing the work" onclick="operationLog(${jsq(operation.id)})">${icon("log")}Log</button>${operationActive(operation) || operation.dismissible === false ? "" : `<button class="btn sm" data-need="operator" data-tip="Remove this finished job from the list. Volumes and the records needed for recovery are kept." onclick="dismissOperation(${jsq(operation.id)})">Dismiss</button>`}</span>
       <button class="btn sm" onclick="${operation.kind === 'cluster-shutdown' ? 'clusterShutdown()' : `openOperation(${jsq(operation.href || "/")},${jsq(operation.id || "")})`}">${operation.move ? "Updates" : "Open"}</button>
       ${operation.preparation_archivable ? `<button class="btn sm" data-need="admin" onclick="selfDataArchiveReview(${jsq(operation.id)})">Archive preparation</button>` : ""}
@@ -394,7 +411,12 @@ async function refreshOperations(immediate = false) {
     // never settles, which stopped this loop for good - the job an App Store
     // install started sat at "queued" while its container ran.
     const wasStale = STATE.operationsStale;
+    const queues = new Set((STATE.data.operations || []).filter(job => job.image_queue && operationActive(job)).map(job => job.id));
     STATE.data.operations = await api("/api/operations", { keep: true, timeout:30000 });
+    if (STATE.data.operations.some(job => queues.has(job.id) && !operationActive(job))) {
+      if (STATE.view === "workloads" && typeof refreshAfterRollout === "function") refreshAfterRollout();
+      else window.loadImageUpdates?.(false, true);
+    }
     STATE.operationsStale = false;
     const currentMove = window.currentCombinationMove?.();
     if (previousMove?.id !== currentMove?.id || previousMove?.move.completed !== currentMove?.move.completed) {

@@ -261,19 +261,23 @@ def prepare_rollback(ns, name):
     if isinstance(previous.get("sources"), dict):
         U._write(annotations, U.TRACKED, json.dumps(previous["sources"], separators=(",", ":")))
     return {"current": original, "proposed": dep, "before": current, "action": "rollback"}
-def commit_prepared(prepared):
+def stamp_rollout(spec, now):
+    spec["template"].setdefault("metadata", {}).setdefault("annotations", {})[U.ROLLOUT_AT] = now
+
+
+def commit_prepared(prepared, *, rollout_at=None):
     """Write only the prepared manifest; its resourceVersion is the concurrency fence."""
     dep = copy.deepcopy(prepared["proposed"])
     if prepared["action"] == "update":
         SHARE_HEALTH.check_app(dep, U.kget)
     ns, name = dep["metadata"]["namespace"], dep["metadata"]["name"]
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    now = rollout_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     annotations = dep["metadata"].setdefault("annotations", {})
     previous = U._annotation_json(dep, U.PREVIOUS)
     previous["at"] = now
     U._write(annotations, U.PREVIOUS, json.dumps(previous, separators=(",", ":")))
     U._write(annotations, U.LAST_ACTION, prepared["action"] + " " + now)
-    dep["spec"]["template"].setdefault("metadata", {}).setdefault("annotations", {})[U.ROLLOUT_AT] = now
+    stamp_rollout(dep["spec"], now)
     result = U.ksend("PUT", f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", dep)
     _history({"at": now, "action": prepared["action"], "namespace": ns, "deployment": name,
               "before": prepared["before"], "after": {c["name"]: c["image"] for c in _pod_containers(result)}})

@@ -219,6 +219,7 @@ A method a route does not serve is not listed. Such a request gets 403 (no decla
 | POST | `/api/image-updates/notes` | operator |  | homestead_update_notes |
 | POST | `/api/image-updates/preview` | operator |  | homestead_updates |
 | GET | `/api/image-updates/progress` | viewer |  | homestead_updates |
+| POST | `/api/image-updates/queue` | operator |  | homestead_updates |
 | POST | `/api/image-updates/rollback` | operator |  | homestead_updates |
 | GET | `/api/image-updates/scan-progress` | viewer |  | homestead_updates |
 | GET | `/api/images` | viewer |  | homestead_imports |

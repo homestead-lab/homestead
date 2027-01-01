@@ -73,6 +73,14 @@ try {
   assert.equal(await page.locator("#imageCapacityApply").innerText(),"Start rollback");
   assert.equal(await page.evaluate(()=>window.__imageSent.length),1,"opening job recovery never mutates");
   await page.evaluate(()=>closeModal());
+  await page.evaluate(()=>reviewImageActions([{ns:"lab",name:"frigate"},{ns:"lab",name:"plex"}]));
+  await page.locator("#imageCapacityApprove").check();
+  await page.locator("#imageCapacityApply").click();
+  await page.locator("#modal .job-apps").waitFor();
+  await page.evaluate(()=>closeModal());
+  await page.waitForFunction(async()=> (await api("/api/operations")).some(op=>op.image_queue?.[0]?.phase==="ready"),
+    null, {timeout:20000, polling:500});
+  assert.equal(await page.evaluate(()=>window.__imageSent.length),1,"the browser did not apply individual updates");
   assert.deepEqual(errors,[]);
   console.log("Image/rollback review, signed submit, stopped queue and dark/light/mobile checks passed");
 } finally {await browser.close();}

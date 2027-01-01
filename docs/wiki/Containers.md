@@ -535,6 +535,12 @@ their updates. **Settings → Updates** sets the policy: notify only, apply when
 approved, or apply in a maintenance window. Updates never jump a major version
 by themselves.
 
+When you approve several container updates, **Jobs** shows one queue. You can
+close the page as soon as the job starts. Each app must be ready before the
+next one starts. **Cancel job** stops the remaining updates. An app already
+updating can still finish. If the queue stops, open the job to see which app
+needs attention and choose **Review remaining apps** to check the others again.
+
 ### Automatic updates
 
 A container's **Updates** (in its menu) can let it update itself. It is off for
@@ -1254,15 +1260,13 @@ action, target images and recovery images. Changed registry results, an edited
 workload, expired approval or newly insufficient capacity requires another review.
 The server rechecks capacity and update policy before applying the change.
 
-Staged updates run one at a time and wait for readiness, with Homestead last.
-When the queue reaches an app more than five minutes after the review, it
-reviews that app again first. It goes on only when the images are the same and
-there is no new warning; otherwise it stops and says what changed. A refusal of
-an expired approval says the review is too old rather than that something changed.
-Failure, lost contact or changed rollout identity stops the remaining queue.
-Closing the dialog also stops unstarted updates; submitted rollouts continue and
-can be followed in Jobs. After reconnecting or self-updating, check the active job
-before reviewing the remaining selection. The browser does not replay the queue.
+Start the container queue within the ten-minute review period. Homestead saves
+the approved order and checks the app, images, policy and capacity again before
+each update, even if earlier updates took longer than ten minutes. If the
+review changes, a rollout fails or readiness cannot be confirmed within 15
+minutes, the queue stops. Check Jobs before submitting another queue if the
+connection drops. Homestead's own upgrades across linked clusters still
+require keeping their review dialog open.
 
 Recovery images use each container's own observed digest, including init containers.
 A stopped workload with no recorded digest resolves its old template tag at review
@@ -1274,6 +1278,10 @@ API clients POST `ns`, `name`, `action` (`update` or `rollback`) and
 `approved: true` to `/api/image-updates/preview`. Send the same input with
 `capacity_token` and `confirm_capacity: true` to `/api/image-updates/apply`
 or `/api/image-updates/rollback`. Unreviewed calls are refused.
+For a container queue, POST an ordered `items` array to `/api/image-updates/queue`.
+Each item uses the original `ns`, `name`, `action: "update"`, `approved: true`,
+the preview's `queue_review` and `confirm_capacity: true`. Follow the returned
+`operation.id` in Jobs.
 Cancelling an image rollout from Jobs opens this same reviewed rollback flow;
 it cannot bypass admission through the generic cancellation endpoint.
 

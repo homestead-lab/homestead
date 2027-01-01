@@ -693,7 +693,36 @@
           "post-stop capacity assumes old pods have fully terminated and released ports and volumes; termination and storage detach are not guaranteed",
           "memory is not limited for data-permissions"];
       }
+      if (!review.capacity.blocked && review.action === "update" && body.approved && !body.version && body.name !== "homestead") {
+        review.queue_review = {key: body.name, token: "demo-queue-review"};
+      }
       return review;
+    },
+    "/api/image-updates/queue": (url, init) => {
+      const {items} = JSON.parse(init.body);
+      // Scenarios can project a copy of the list. Update the underlying jobs.
+      if (!window.__demoOps) responses["/api/operations"]();
+      const jobs = window.__demoOps;
+      const rows = items.map(({ns, name}) => ({ns, name, phase:"waiting"}));
+      const operation = {id:"apps-" + Date.now(), kind:"image-queue", title:`Update ${rows.length} apps`,
+        resource:{kind:"Containers"}, href:"/containers", image_queue:rows, started_at:new Date().toISOString(),
+        status:"running", cancellable:true, progress:0};
+      jobs.unshift(operation);
+      const advance = index => {
+        if (operation.status !== "running") return;
+        if (index) rows[index - 1].phase = "ready";
+        operation.progress = Math.floor(index * 100 / rows.length);
+        if (index === rows.length) {
+          Object.assign(operation, {status:"succeeded", cancellable:false, finished_at:new Date().toISOString(),
+            message:`All ${rows.length} apps are up to date.`});
+          return;
+        }
+        rows[index].phase = "submitted";
+        operation.message = `Waiting for ${rows[index].name} to be ready.`;
+        setTimeout(() => advance(index + 1), 6000);
+      };
+      advance(0);
+      return {operation};
     },
     // What's in an update, from the two images' labels and configs. Env by name only.
     "/api/image-updates/notes": (url, init) => {

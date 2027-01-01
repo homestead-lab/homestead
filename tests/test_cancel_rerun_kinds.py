@@ -1451,6 +1451,7 @@ NO_WRITE = {
     "volume-delete": ({"name": "web-data"}, {}),
     "workload-rename": ({"namespace": "lab", "name": "web", "new_name": "web2"}, {"ack": True}),
     "image-update": ({"namespace": "lab", "name": "web"}, {}),
+    "image-queue": ({"items": [{"ns": "lab", "name": "web", "phase": "waiting"}]}, {}),
     "image-rollback": ({"namespace": "lab", "name": "web"}, {}),
 }
 NEVER_MARKED = ("self-data-move", "self-data-prepare", "vm-create", "vm-edit")

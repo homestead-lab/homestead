@@ -109,6 +109,63 @@ test("image checks show the active app and a disabled update action until review
   assert.equal(sent.some(r => r.path.endsWith("/apply")), false);
 });
 
+function backgroundReview() {
+  const t = inlineReview(), {ctx, sent} = t;
+  const api = ctx.api;
+  ctx.api = async (path, options) => {
+    if (path.endsWith("/queue")) {
+      sent.push({path, body: JSON.parse(options.body)});
+      return {operation: {id:"batch"}};
+    }
+    const preview = await api(path, options);
+    return {...preview, queue_review:{key:preview.capacity_token, token:"signed"}};
+  };
+  return t;
+}
+
+test("one approved batch opens Jobs without client rollout calls or a second submission", async () => {
+  const {ctx, sent, fields, html} = backgroundReview();
+  const opened = [];
+  ctx.openJob = id => opened.push(id);
+  await ctx.syncImageUpdateSelection(true);
+  assert.match(html(), /in Jobs.*close this page/);
+  assert.doesNotMatch(html(), /so does closing/);
+  fields["#imageCapacityApprove"].checked = true;
+  await Promise.all([ctx.imageReviewedApply(), ctx.imageReviewedApply()]);
+  assert.deepEqual(opened, ["batch"]);
+  assert.deepEqual(sent.map(r=>r.path), ["preview","preview","queue"].map(p=>"/api/image-updates/"+p));
+  assert.deepEqual(sent.at(-1).body.items.map(row=>[row.name,row.queue_review.key,row.confirm_capacity]),
+    [["web","signed-web",true],["db","signed-db",true]]);
+});
+
+test("a lost start response does not fall back to browser updates", async () => {
+  const {ctx, sent, fields} = backgroundReview();
+  await ctx.syncImageUpdateSelection(true);
+  fields["#imageCapacityApprove"].checked = true;
+  ctx.api = async path => { sent.push({path}); throw new Error("lost"); };
+  await ctx.imageReviewedApply();
+  assert.match(fields["#mbody"].innerHTML, /Check Jobs before trying again/);
+  assert.deepEqual(sent.slice(2).map(r=>r.path), ["/api/image-updates/queue"]);
+});
+
+test("Jobs shows per-app results and reviews only apps never started", async () => {
+  const {ctx, fields} = setup();
+  fields["#jobSummary"] = {};
+  ctx.icon = () => "";
+  vm.runInContext(fs.readFileSync("web/js/operations.js","utf8"),ctx);
+  const job = {id:"q",kind:"image-queue",title:"Update 3 apps",status:"failed",image_queue:[
+    {name:"web",ns:"lab",phase:"ready"},{name:"db",ns:"lab",phase:"failed"},
+    {name:"other",ns:"lab",phase:"not started"}]};
+  ctx.STATE.data.operations = [job];
+  const card = ctx.operationCard(job);
+  assert.match(card,/web[\s\S]*Updated[\s\S]*db[\s\S]*Update failed[\s\S]*other[\s\S]*Not started/);
+  assert.match(card,/Review remaining apps/);
+  let reviewed;
+  ctx.reviewImageActions = rows => { reviewed = rows; };
+  await ctx.reviewRemainingApps("q");
+  assert.deepEqual(JSON.parse(JSON.stringify(reviewed)), [{ns:"lab", name:"other"}]);
+});
+
 test("inline image selection resets approval and sends only the final reviewed app once", async () => {
   const {ctx,fields,picks,sent,html} = inlineReview();
   await ctx.syncImageUpdateSelection();

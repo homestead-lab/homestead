@@ -26,6 +26,7 @@ import homestead_storage_conflicts as CONFLICTS
 import homestead_helper_sweep as HELPER_SWEEP
 import homestead_host_console as HOST_CONSOLE
 import homestead_image_cache as IMAGES
+import homestead_image_queue as IMAGE_QUEUE
 import homestead_housekeeping as HOUSEKEEPING
 import homestead_leader as LEADER
 import homestead_lhrebuild as LHREBUILD
@@ -226,6 +227,9 @@ def preview_image_update(body):
               if c.get("image", "") != old.get(c["name"], "")]
     answer = {"capacity": capacity, "capacity_token": CAPACITY_REVIEW.issue(body, context),
               "images": images, "action": action}
+    if (action == "update" and body.get("approved") is True and not body.get("version")
+            and not capacity.get("blocked") and not UPDATES.PART(body["ns"], body["name"])):
+        answer["queue_review"] = IMAGE_QUEUE.ticket(body, context, capacity)
     for key in ("unread", "older"):
         if prepared.get(key):
             answer[key] = prepared[key]
