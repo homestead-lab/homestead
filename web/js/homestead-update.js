@@ -109,7 +109,7 @@ function paintBell() {
     alertsUnread ? row("pwaAlertsDialog()", "alert", `${window.PWA_ALERTS?.report ? "The alerts could not be read just now · These counts are from the last read." : "The alerts could not be read."} ${alertsUnread}`, "warn") : "",
     waitingAgents ? row("go('agents')", "chip", `${plural(waitingAgents, "AI agent request")} waiting for approval`, "warn") : "",
     alertCount ? row("pwaAlertsDialog()", "alert", plural(alertCount, "active alert"), alerts.some(a => a.severity === "critical") ? "danger" : "warn") : "",
-    securityLabel ? row("openOperation('/settings?tab=updates#settingsHostUpdates')", "shield", securityLabel, "warn") : "",
+    securityLabel ? row(window.reviewSecurityUpdates && can("admin") ? "reviewSecurityUpdates()" : "openOperation('/settings?tab=updates#settingsHostUpdates')", "shield", securityLabel, "warn") : "",
     cluster ? row("openOperation('/settings?tab=updates#settingsComponents')", "update", offer.title) : "",
     waiting.length ? row("homesteadUpdateDialog()", "update", release ? `Homestead ${release} is available` : plural(waiting.length, "Homestead helper update")) : "",
     images ? row("imageUpdateCenter()", "box", plural(images, "container update")) : "",

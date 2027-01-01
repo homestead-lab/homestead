@@ -143,14 +143,24 @@ The preview uses your current choices and never starts an update.
 off a schedule prevents new steps and leaves work already started to finish.
 The previous host update policy applies again when you turn off security
 updates. To replace an existing weekly OS schedule, first turn it off in
-**Manage host updates**. The first-host monitoring time is also used for
+**All updates & settings**. The first-host monitoring time is also used for
 manually started host updates.
 
 ## Host updates
 
+From the bell, select **Security updates**. You can also choose **Review security updates**
+under **Settings → Updates → Host updates**. Expand a host to see the package names.
+**Install security updates** starts a job immediately, one host at a time, with the
+configured first-host monitoring period. Track progress in **Jobs**.
+
+This manual action installs only security fixes on Ubuntu and Debian with APT and
+Python APT bindings. Kernel upgrades and host restarts need separate approval.
+If a restart is needed, review it in **Hosts** before returning to the remaining fixes.
+If package names change, check the revised list before approving again.
+
 **Settings → Updates → Host updates** lists each host's pending packages,
 security updates, restart needs and automatic-update status, with progress
-for a running update. **Manage host updates** opens the same controls as
+for a running update. **All updates & settings** opens the same controls as
 **Nodes → OS updates**: choose who installs updates, set the weekly window,
 configure restarts, or review an update of one host, several or every host. Only
 administrators can change these settings or start an update. Opening Settings

@@ -218,6 +218,11 @@
       const own = "harvester-node1", names = url.searchParams.getAll("node").sort((a, b) => (a === own) - (b === own) || a.localeCompare(b));
       // The first host (#1652): automatic, the one with the fewest apps that is not the leader's.
       const choices = names.length > 1 ? names.filter(n => n !== own) : [];
+      if (url.searchParams.get("scope") === "security") return {
+        security_only:true, restart_policy:"never", review_token:"demo-security", soak_s:86400,
+        blocked:window.__demoOsRun ? "An OS update is running." : "",
+        hosts:names.map(node => ({node, updates:(DEMO_OS_WAITING[node] || []).filter(u=>u.security && !u.name.startsWith("linux-image-"))}))
+      };
       return { restart_policy: "when-needed", one_copy: false, blocked: window.__demoOsRun ? "An OS update is already running. It must end first." : "", review_token: "demo",
         first_host: { name: choices[0] || "", chosen: "", auto: choices[0] || "", fallback: "", choices }, soak_s: 86400,
         hosts: names.map(node => { const updates = DEMO_OS_WAITING[node] || []; return { node, ready: true, updates, security: updates.filter(u => u.security).length,

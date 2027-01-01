@@ -3312,6 +3312,18 @@ html[data-theme="light"] .modalbox[data-context="cluster-shutdown"]{background:v
 .hos-updates{display:flex;flex-wrap:wrap;gap:4px;max-height:220px;overflow:auto}
 
 /* OS updates across the hosts (host-os.js). */
+.osu-security{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px;border:1px solid var(--line);border-radius:12px}
+.osu-loading{display:flex;gap:12px;align-items:center;justify-content:center;min-height:112px}
+.osu-security-review .ui-more{border:0;margin:0;padding:0}
+.osu-security-review .ui-more>summary{min-height:28px;padding:3px 0}
+.osu-security-review .hos-updates .chip{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.osu-security-review .small{line-height:1.5}
+.osu-security-review b+.small{margin-top:4px}
+.osu-steps{border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere}
+.osu-step{display:grid;grid-template-columns:26px minmax(0,1fr);gap:11px;padding:13px 14px;align-items:start}
+.osu-step+.osu-step{border-top:1px solid var(--line)}
+.osu-num{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--line);font-weight:650}
+.osu-watch{padding:9px 14px 9px 51px;background:var(--tone-info-bg);color:var(--tone-info);font-size:13px}
 .osu-days{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0}
 .osu-results{margin:8px 0 0;padding-left:18px}
 .osu-pick{display:inline-flex;align-items:center;margin-right:6px;vertical-align:middle;cursor:pointer}

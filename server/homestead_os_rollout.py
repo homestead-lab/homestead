@@ -362,7 +362,7 @@ def _busy_host(name):
 
 
 def start(reason="asked", now=None, only=None, restart=None, canary=None, credit=0, continues="", soak=None,
-          reviewed_kernels=None, reviewed_policy=None, move=None, one_copy_once=(), automatic=None):
+          reviewed_kernels=None, reviewed_policy=None, move=None, one_copy_once=(), automatic=None, security_review=None):
     """Begin a rollout over every Ready host, or the hosts in only, all or
     none. restart ("when-needed" or "never") is this run's own answer, over the
     settings. Returns it. A run whose job can't be made does not start: what was
@@ -421,6 +421,13 @@ def start(reason="asked", now=None, only=None, restart=None, canary=None, credit
                    # Not only the run's hosts: another host's own automatic update
                    # must not restart it while this one is drained.
                    "held_hosts": ready, "kernel_policy": reviewed_policy or VALIDATED.settings()["host"]}
+        if security_review:
+            packages = {h["node"]: sorted(u["name"] for u in h["updates"]) for h in security_review["hosts"]}
+            if (names != [h["node"] for h in security_review["hosts"]] or restart != "never"
+                    or (len(names) > 1 and (not own or canary != names[0]))
+                    or rollout["soak_s"] != security_review["soak_s"] or not all(packages.values())):
+                raise ValueError("The host order or monitoring period changed. Review security updates again.")
+            rollout["reviewed_security"] = packages
         if automatic:
             AUTO.require_window("security", automatic)
             rollout["automatic"] = automatic
@@ -711,7 +718,10 @@ def _soaked_unrestarted(rollout):
 
 def _result(rollout, ok, note, **extra):
     node = rollout.get("node") or {}
-    if rollout.get("automatic"):
+    if rollout.get("reviewed_security") and ok and extra.get("restart_needed"):
+        # The operator approved packages only. No other host until this one has restarted.
+        rollout["stop"] = True
+    elif rollout.get("automatic") or rollout.get("reviewed_security"):
         if not ok or extra.get("restart_needed"):
             rollout.update(stop=True, failed=True)
         elif node.get("updates"):
@@ -799,7 +809,7 @@ def step(state, now=None):
     if rollout.get("restart"):
         config["reboot"] = rollout["restart"]
     phase, node = rollout["phase"], rollout.get("node") or {}
-    if rollout.get("automatic") and not rollout.get("stop"):
+    if (rollout.get("automatic") or rollout.get("reviewed_security")) and not rollout.get("stop"):
         if phase == "next" and rollout.get("verify_security"):
             verdict, reason = CANARY.watch(rollout["verify_security"], now)
             if verdict == "wait":
@@ -824,7 +834,7 @@ def step(state, now=None):
                 try:
                     if rollout.get("hold_failed") or rollout.get("hold_unread"):
                         raise ValueError("Cannot verify that automatic OS updates are paused.")
-                    if not AUTO.open_now("security", rollout["automatic"], now):
+                    if rollout.get("automatic") and not AUTO.open_now("security", rollout["automatic"], now):
                         rollout["message"] = AUTO.WAIT
                         return False
                 except ValueError as error:
@@ -933,9 +943,11 @@ def step(state, now=None):
         return True
     if phase == "check":
         facts = host_os.read(name, refresh=True)
-        if rollout.get("automatic"):
+        if rollout.get("automatic") or rollout.get("reviewed_security"):
             try:
                 packages = AUTO.security_packages(name, facts)
+                if rollout.get("reviewed_security") and sorted(packages) != rollout["reviewed_security"].get(name):
+                    raise ValueError(f"Security packages changed on {name}. Review the new list in Host updates.")
                 if not packages:
                     _result(rollout, True, "No security updates are waiting.")
                     return True
@@ -1686,7 +1698,7 @@ def report(choices=False):
 def title(rollout):
     """The job tray's name for a rollout."""
     names = rollout["nodes"]
-    if rollout.get("automatic"):
+    if rollout.get("automatic") or rollout.get("reviewed_security"):
         return f"Install security updates on {len(names)} host{'s' if len(names) != 1 else ''}"
     if rollout.get("move"):
         return f"Update the kernel and restart {names[0]}"
@@ -1713,7 +1725,7 @@ def _chosen(names):
     return list(dict.fromkeys(names))
 
 
-def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False):
+def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False, security=False):
     """What an update of these hosts would do, for its review, and what the
     restart checks would say today. Read only. Hosts in the order they would
     run. blocked says why it can't start now; restart_refusal only means that
@@ -1732,18 +1744,30 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False):
     config = settings(state)
     nodes, own = _nodes(), own_node()
     try:
-        lone = LHCAP.salvage_status()["rows"]
+        lone = [] if security else LHCAP.salvage_status()["rows"]
     except Exception:
         lone = []   # the alert says it too
     hosts = []
-    offers = KERNEL_COMBINATION.updates(names, fresh=fresh)
+    offers = {} if security else KERNEL_COMBINATION.updates(names, fresh=fresh)
     for name in sorted(names, key=lambda name: (name == own, name)):
         facts = host_os.stored(name) or {}
         offer = PACKAGE_POLICY.kernel_observation(facts, offers.get(name, {}))
         facts = PACKAGE_POLICY.inventory(facts, validated=name in offers, offer=offers.get(name))
         ready = name in nodes and _ready(nodes[name])
         refusal, may_clear, reasons, unread = "", False, [], ""
-        if ready:
+        if security:
+            # The manual security action cannot reboot, install a kernel or approve
+            # downtime. A change in restart eligibility cannot invalidate this review.
+            if facts.get("package_manager") != "apt" or facts.get("id") not in ("ubuntu", "debian"):
+                raise ValueError(f"Use the full OS update review for {name}. Security-only updates require Ubuntu or Debian with APT.")
+            if facts.get("reboot") or facts.get("kernel_pending"):
+                raise ValueError(f"Review the pending restart for {name} in Hosts before installing security updates.")
+            if facts.get("upgrading") or (facts.get("auto") or {}).get("unconfirmed"):
+                raise ValueError(f"Check the update status of {name} before continuing.")
+            rows = [u for u in facts.get("updates", []) if u.get("security") and not PACKAGE_POLICY.kernel_package("apt", u["name"])]
+            facts = dict(facts, updates=rows, security=len(rows))
+            offer = {}
+        elif ready:
             try:
                 if restart_check is None:
                     raise ValueError("the restart checks are not available")
@@ -1778,6 +1802,15 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False):
     agreed = [[h["node"], sorted(u.get("name", "") for u in h["updates"]), h["security"], h["reboot"],
                h["restart_refusal"], h["restart_may_clear"], bool(h["restart_unread"]), h["busy"],
                KERNEL_COMBINATION.reviewed_ids(h["kernel_update"])] for h in sorted(hosts, key=lambda h: h["node"])]
+    if security:
+        if len(hosts) > 1 and (not own or not first_host["name"]):
+            blocked = blocked or "Cannot confirm which host to update first. Check the hosts and try again."
+        if any(not h["updates"] for h in hosts):
+            blocked = blocked or "The list of hosts with security fixes changed. Check now in Host updates."
+        scope = ["security-only", "never", agreed, [h["node"] for h in hosts], soak_s, blocked]
+        return {"hosts": hosts, "restart_policy": "never", "security_only": True, "blocked": blocked,
+                "review_token": hashlib.sha256(json.dumps(scope).encode()).hexdigest(),
+                "first_host": first_host, "soak_s": soak_s}
     policy = VALIDATED.settings()["host"]
     token = hashlib.sha256(json.dumps([agreed, policy, config["reboot"], config["one_copy"], config["host_data"], blocked, soak_s]).encode()).hexdigest()
     return {"hosts": hosts, "restart_policy": config["reboot"], "one_copy": config["one_copy"], "host_data": config["host_data"],
@@ -1789,6 +1822,10 @@ def start_asked(body=None):
     """Every host when no list is named; otherwise the hosts a person reviewed:
     a review that no longer holds is refused (409) with a fresh one."""
     body = body or {}
+    security = body.get("scope") == "security"
+    if "scope" in body and (not security or "nodes" not in body or body.get("restart") != "never"
+                            or "one_copy" in body or "canary" in body):
+        raise ValueError("Review security updates without automatic restarts.")
     if "nodes" not in body:
         # Older clients have no kernel preview. Preserve ordinary OS updates
         # and require a new review before adding a signed kernel to that run.
@@ -1799,11 +1836,15 @@ def start_asked(body=None):
                 "detail": f"Updating {len(rollout['nodes'])} hosts one at a time. Follow it under Jobs."}
     names = _chosen(body["nodes"])
     answer = _one_copy_answer(body)
-    review = preview(names, fresh=True)
+    review = preview(names, fresh=True, security=security)
     if review["blocked"]:
         raise ValueError(review["blocked"])
     if body.get("review_token") != review["review_token"]:
         return ROUTER.Reply(409, {"error": "Something changed since this was reviewed. Review it again.", "preview": review})
+    if security:
+        rollout = start("asked-hosts", only=names, restart="never", canary=review["first_host"]["name"],
+                        security_review=review)
+        return {"ok": True, "operation": rollout.get("operation"), "detail": "Security updates started. Follow progress in Jobs."}
     reviewed = {h["node"]: KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]) for h in review["hosts"]}
     # This run's first host: absent for the settings', "" for automatic (#1652).
     canary = body.get("canary")
@@ -1855,7 +1896,8 @@ def stopped_after_first(state=None):
     """The last run, when it stopped after its first host (its check stopped it,
     or it was not restarted) and can be continued; else None."""
     rollout = (state if state is not None else _load()).get("rollout") or {}
-    if (rollout.get("status") == "stopped" and rollout.get("canary") and not rollout.get("automatic")
+    if (rollout.get("status") == "stopped" and rollout.get("canary")
+            and not rollout.get("automatic") and not rollout.get("reviewed_security")
             and (rollout.get("canary_failed") or rollout.get("canary_unrestarted"))):
         return rollout
     return None
@@ -1929,7 +1971,7 @@ def continue_asked(body=None):
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
     ("POST", "/api/os-updates/start"): ("admin", lambda request: start_asked(request.body)),
-    ("GET", "/api/os-updates/preview"): ("admin", lambda request: preview(request.query.get("node"))),
+    ("GET", "/api/os-updates/preview"): ("admin", lambda request: preview(request.query.get("node"), security=request.query.get("scope") == ["security"])),
     ("GET", "/api/os-updates"): ("viewer", lambda request: report(bool(request.query.get("choices")))),
     ("POST", "/api/os-updates/settings"): ("admin", lambda request: {"ok": True, "settings": save_settings(request.body)}),
     ("POST", "/api/os-updates/automatic"): ("admin", lambda request: {"ok": True, "automatic": AUTO.save(request.body)}),

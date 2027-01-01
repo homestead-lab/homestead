@@ -42,6 +42,15 @@ try {
       await page.waitForSelector('.dashboard-widget');
       await page.evaluate(() => clearInterval(window.__loopTimer));
 
+      await page.evaluate(() => reviewSecurityUpdates());
+      await page.waitForSelector('.osu-security-review');
+      await sideways('security updates');
+      assert.equal(await page.locator('.osu-step').count(), 2);
+      assert.equal(await page.locator('#osu_review_restart').count(), 0);
+      assert.match(await page.locator('#mbody').textContent(), /openssl/);
+      assert.doesNotMatch(await page.locator('#mbody').textContent(), /linux-image|vim|curl/);
+      await shot('security-review');
+      await page.getByRole('button', {name:'Cancel', exact:true}).click();
       await open();
       await shot('rows');
       await sideways('rows');

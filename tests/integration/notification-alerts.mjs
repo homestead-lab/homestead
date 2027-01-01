@@ -21,7 +21,7 @@ async function checkHostAlertReviews(page) {
     };
   });
   for (const [alert, title, form, host] of [
-    ["Security updates for the first host", "Update harvester-node1", "#osu_review_go", "harvester-node1"],
+    ["Security updates for the first host", "Security updates · harvester-node1", "#osu_review_go", "harvester-node1"],
     ["Restart the second host", "Restart", "#pw_confirm", "harvester-node2"]
   ]) {
     await page.evaluate(() => pwaAlertsDialog());
