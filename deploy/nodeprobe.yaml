@@ -2139,7 +2139,7 @@ spec:
         - operator: Exists
       containers:
         - name: probe
-          image: ghcr.io/homestead-lab/homestead:2.10.2-dev.2
+          image: ghcr.io/homestead-lab/homestead:2.10.2-dev.3
           imagePullPolicy: IfNotPresent
           command:
             - python3
@@ -2183,7 +2183,7 @@ spec:
             - name: state
               mountPath: "/state"
         - name: smart
-          image: ghcr.io/homestead-lab/homestead:2.10.2-dev.2
+          image: ghcr.io/homestead-lab/homestead:2.10.2-dev.3
           imagePullPolicy: IfNotPresent
           command:
             - python3
