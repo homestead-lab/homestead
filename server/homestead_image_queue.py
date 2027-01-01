@@ -14,6 +14,10 @@ import homestead_names as NAMES
 import homestead_storage_journal as JOURNAL
 
 ROLLOUT_WAIT = 15 * 60
+MEMORY_WAIT = 90
+MEMORY_RECHECK = 30
+_RAM = re.compile(r"projected RAM reaches ([\d.]+)% \(warning at ([\d.]+)%\)")
+_RESERVE = re.compile(r"less than ([\d.]+) GiB host reserve remains")
 MARKER = NAMES.key("image-queue")
 
 
@@ -23,21 +27,52 @@ def _key(context, capacity):
     return JOURNAL.digest([REVIEW.review_form(context), warnings])
 
 
-def _checks(context, capacity):
-    # Keep the entire proposal bound. A warning clearing after an earlier
-    # rollout is safe. A new warning, including on another host, needs review.
-    # Ignore the live reading only, never the configured warning threshold.
-    def warning(scope, host, message):
-        normalized = re.sub(r"^projected RAM reaches [\d.]+% (?=\(warning at )", "projected RAM ", message)
-        return JOURNAL.digest([scope, host, normalized])
+def _warnings(capacity):
+    # Preserve 2.10.1 fingerprints for queues that are already running.
+    # Keep the host and original reading available for explaining a stop.
+    warnings = {}
 
-    warnings = {warning("all", "", w) for w in capacity["warnings"]}
+    def record(scope, host, message):
+        normalized = re.sub(r"^projected RAM reaches [\d.]+% (?=\(warning at )", "projected RAM ", message)
+        warnings[JOURNAL.digest([scope, host, normalized])] = (host, message)
+
     for scope, plan in (("after", capacity), ("overlap", capacity.get("rollout", {}).get("overlap") or {})):
         for node in plan.get("candidates", []):
             for message in node.get("warnings", []):
-                warnings.add(warning(scope, node["name"], message))
+                record(scope, node["name"], message)
+    for message in capacity["warnings"]:
+        record("all", "", message)
+    return warnings
+
+
+def _checks(context, capacity):
     return {"app": JOURNAL.digest([context["uid"], context["settled"]]),
-            "proposal": JOURNAL.digest(REVIEW.review_form(context)), "warnings": sorted(warnings)}
+            "proposal": JOURNAL.digest(REVIEW.review_form(context)), "warnings": sorted(_warnings(capacity))}
+
+
+def _wait_for_memory(row, added):
+    # Only measured memory fluctuations can settle on their own. Never
+    # defer a placement, missing metrics or other non-memory warning.
+    readings = []
+    for host, message in added:
+        ram, reserve = _RAM.fullmatch(message), _RESERVE.fullmatch(message)
+        if not ram and not reserve:
+            where = f"{host} · " if host else ""
+            raise ValueError(f"{where}{message.rstrip('.')}. Review remaining apps before updating.")
+        if host:
+            detail = (f"{host} may reach {ram[1]}% memory use (warning at {ram[2]}%)." if ram else
+                      f"{host} may have less than {reserve[1]} GiB of memory free.")
+            readings.append((bool(ram), detail))
+    if not readings:
+        raise ValueError(f"{added[0][1]}. Review remaining apps before updating.")
+    detail = max(readings, key=lambda reading: reading[0])[1]
+    now = time.time()
+    deadline = row.setdefault("memory_deadline", now + MEMORY_WAIT)
+    if now >= deadline:
+        raise ValueError(f"{detail} No update started for this app. Review remaining apps to approve or free memory.")
+    row["memory_recheck"] = min(now + MEMORY_RECHECK, deadline)
+    row["memory_message"] = f"{detail} Checking every {MEMORY_RECHECK}s for up to {MEMORY_WAIT}s before asking for approval."
+    return "memory", row["memory_message"]
 
 
 def ticket(body, context, capacity):
@@ -103,7 +138,7 @@ def view(item, out):
                 if out.get("message", "").endswith("The app, image or capacity review changed. Review the update again."):
                     out["message"] = (f"{row['ns']}/{row['name']} was not updated. Its previous review no longer matches. "
                                       "Choose Review remaining apps to check it again.")
-            elif phase == "waiting":
+            elif phase in ("waiting", "memory"):
                 phase = "not started"
             elif phase == "submitted":
                 phase = "check app"
@@ -124,6 +159,8 @@ def _submit(item, row):
     import homestead_updates as U
 
     body = _config(row)
+    if row["phase"] == "memory" and time.time() < row["memory_recheck"]:
+        return "memory", row["memory_message"]
     KUBE.require_workload_target(row["ns"], row["name"])
     if U.PART(row["ns"], row["name"]):
         raise ValueError("Update Homestead separately.")
@@ -147,8 +184,9 @@ def _submit(item, row):
             raise ValueError("The app configuration changed. Review remaining apps.")
         if current_checks["proposal"] != approved["proposal"]:
             raise ValueError("The proposed image or rollback image changed. Review remaining apps.")
-        if set(current_checks["warnings"]).difference(approved["warnings"]):
-            raise ValueError("A new capacity warning needs your approval. Review remaining apps.")
+        added = set(current_checks["warnings"]).difference(approved["warnings"])
+        if added:
+            return _wait_for_memory(row, [value for key, value in _warnings(capacity).items() if key in added])
     elif _key(context, capacity) != row["key"]:
         raise ValueError("The app, image or capacity review changed. Review the update again.")
     current = prepared["current"]["metadata"]

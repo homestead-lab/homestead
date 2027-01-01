@@ -1264,7 +1264,11 @@ The server rechecks capacity and update policy before applying the change.
 Start the container queue within the ten-minute review period. Homestead saves
 the approved order and checks the app, images, policy and capacity again before
 each update, even if earlier updates took longer than ten minutes. A warning
-that clears lets the queue continue. A new capacity warning, a blocked rollout,
+that clears lets the queue continue. If a host crosses a memory warning
+threshold, Jobs shows the host and checks again every 30 seconds for up to
+90 seconds. The update can start only if the new warning clears and the
+other checks still pass. Otherwise, choose **Review remaining apps**.
+A new placement warning, a blocked rollout,
 an app or image change, a rollout failure or a 15-minute wait for readiness
 stops the queue. Check Jobs before submitting another queue if the
 connection drops. Homestead's own upgrades across linked clusters still
