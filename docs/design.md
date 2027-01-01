@@ -127,7 +127,7 @@ column headings are the one small upper-case label.
   Settings › You) and the account. The bell is everything in the background:
   a ring turns round it while jobs run, and its list opens with them -
   Running now, each with its progress - then Needs you: a new Homestead,
-  container updates, failed image checks and failed jobs. All jobs opens every
+  container updates and failed jobs. Image updates shows registry warnings. All jobs opens every
   job with its log. Nothing floats over the page.
 - **On a phone** (560 px and narrower), the page refreshes by pulling it down:
   the installed app refreshes the current page from the top of the content

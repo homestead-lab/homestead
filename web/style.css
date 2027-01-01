@@ -1268,7 +1268,8 @@ html[data-theme="light"] .modalbox[data-context="snapshot-files"] .ui-steps .cur
 .update-selectbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0}.update-selectbar>span{margin-right:auto;color:var(--dim);font-size:11px}
 .update-selectbar .switch{margin:0}
 .update-center-row:has(>.actionmenu){display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:start;gap:10px}
-.update-center-row{align-items:flex-start}.update-center-row>div:nth-child(2){min-width:0;flex:1}.update-center-row .updateerror{margin-top:6px}
+.update-center-row{align-items:flex-start}.update-center-row>div:nth-child(2){min-width:0;flex:1}
+.image-check-warning{margin-top:6px;color:var(--med);font-size:11px;overflow-wrap:anywhere}
 /* On a phone the name keeps the width; the pill and buttons go under it. */
 .update-center-row>.row{flex-wrap:wrap;justify-content:flex-end}
 .update-center .update-exact{display:grid;gap:4px;margin-top:3px}
@@ -3346,8 +3347,6 @@ html[data-theme="light"] .modalbox[data-context="cluster-shutdown"]{background:v
 .bellmenu.has-news>summary{color:var(--tx)}
 .bellmenu>summary>span{position:absolute;right:-4px;top:-5px;min-width:18px;height:18px;padding:0 5px;border-radius:99px;display:grid;place-items:center;
   font:700 10px "Inter Tight",sans-serif;background:var(--med);color:#1a1300;box-shadow:0 0 0 2px var(--surf)}
-.bellmenu>summary>b{position:absolute;right:-4px;bottom:-5px;min-width:16px;height:16px;padding:0 4px;border-radius:99px;display:grid;place-items:center;
-  font:700 9px "Inter Tight",sans-serif;background:var(--crit);color:#fff;box-shadow:0 0 0 2px var(--surf)}
 .bell-head{font:600 10px "JetBrains Mono",monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);padding:6px 9px 4px}
 .bell-empty{padding:10px;color:var(--mut);font-size:12px}
 body.searching .bellmenu{display:none}

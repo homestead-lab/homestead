@@ -325,14 +325,12 @@
           <input id="globalSearch" class="search" placeholder="Search apps, VMs and hosts" aria-label="Search" role="combobox" aria-controls="searchResults" aria-autocomplete="list" aria-expanded="false" autocomplete="off">
           <div id="searchResults" class="searchresults hidden" role="listbox" aria-label="Search results"></div>
         </div>
-        <!-- Everything that wants attention, in one place: Homestead's own
-             update, container updates, and image checks that failed. -->
         <!-- The guide stays available after setup, including outside the demo. -->
         <button class="iconbtn setupbtn hidden" id="setupbtn" type="button" title="Setup guide" aria-label="Open the setup guide"><svg aria-hidden="true"><use href="#i-guide"/></svg></button>
         <!-- On a phone, the page's main button (Deploy, Create volume) as ＋ (core-paint phoneBar). -->
         <button type="button" class="iconbtn phone-primary" id="phonePrimary" hidden><svg aria-hidden="true"><use href="#i-add"/></svg></button>
         <details class="actionmenu bellmenu" id="bell"><summary class="iconbtn" title="Nothing needs you" aria-label="Notifications">
-          <svg><use href="#i-bell"/></svg><span id="bellCount" class="hidden">0</span><b id="bellErrors" class="hidden"></b></summary>
+          <svg><use href="#i-bell"/></svg><span id="bellCount" class="hidden">0</span></summary>
           <div class="actionmenu-pop bellpop" id="bellPop"><div class="bell-empty">Nothing needs you</div></div></details>
         <button type="button" class="iconbtn" id="opensettings" title="Your settings" aria-label="Your settings"><svg aria-hidden="true"><use href="#i-gear"/></svg></button>
         <button type="button" class="whoami" id="whoami" title="Account" aria-label="Account and settings"><span class="av" id="whoav">?</span>

@@ -68,7 +68,7 @@ function workloadSummary(rows, { q = "", group = "", updateCount = 0, updateErro
   return UI.summary({ head: `<b>${head}</b>`, parts: [...apps,
     stopped && running.length && { text: `${plural(stopped, "app is", "apps are")} stopped`, note: true },
     updateCount && { text: `${updateCount === 1 ? "An update is" : "Updates are"} ready for ${plural(updateCount, "app", "apps")}`, tone: "info", run: "imageUpdateCenter()" },
-    updateErrors && { text: `${plural(updateErrors, "image", "images")} could not be checked`, tone: "bad", className: "sum-checks", run: "imageUpdateCenter()", tip: "Every other image was compared with its registry" },
+    updateErrors && { text: `${plural(updateErrors, "image", "images")} could not be checked`, tone: "warn", className: "sum-checks", run: "imageUpdateCenter()", tip: "Open Image updates for details or try again later." },
     unchecked && { text: `${plural(unchecked, "image has", "images have")} not been checked yet`, note: true, tip: "Stopped or still starting, so not yet compared with their registries. They are marked ? in the list." },
   ], narrow: { head: `<b>${head.replace(" running normally.", " running.")}</b>`, parts: apps } });
 }
