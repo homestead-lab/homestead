@@ -56,8 +56,8 @@ def end():
 
 
 def lift():
-    """No deadline from here on in this request (a download being streamed),
-    keeping the count of reads already cut."""
+    """No deadline from here on in this request (a download being streamed, a
+    scan of the image registries), keeping the count of reads already cut."""
     _local.until = None
 
 

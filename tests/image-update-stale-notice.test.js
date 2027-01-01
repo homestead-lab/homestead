@@ -245,6 +245,24 @@ test("a failed report read does not offer a cached update", async () => {
   const w = world();
   w.ctx.STATE.data.imageUpdates = { updates: 1, workloads: [{available: true}] };
   await w.ctx.imageUpdateCenter();
-  assert.match(w.fields["#mbody"].innerHTML, /could not be checked/);
+  assert.match(w.fields["#mbody"].innerHTML, /could not be read/);
   assert.doesNotMatch(w.fields["#mbody"].innerHTML, /imageInlineReview|imageCapacityApply/);
+});
+
+test("a check that fails says why, and does not blame the registries", async () => {
+  const { ctx, fields } = world(true);
+  ctx.api = async () => { throw new Error("The cluster's API server did not answer in time <b>."); };
+  await ctx.imageUpdateCenter(true);
+  assert.match(fields["#mbody"].innerHTML, /The check did not finish/);
+  assert.match(fields["#mbody"].innerHTML, /The cluster's API server did not answer in time &lt;b>\./);
+  assert.match(fields["#mbody"].innerHTML, /imageUpdateCenter\(true\)/);
+  assert.doesNotMatch(fields["#mbody"].innerHTML, /registries could not be checked/);
+});
+
+test("opening Image updates without an answer says the list could not be read", async () => {
+  const { ctx, fields } = world(true);
+  ctx.api = async () => { throw new Error(""); };
+  await ctx.imageUpdateCenter();
+  assert.match(fields["#mbody"].innerHTML, /Image updates could not be read/);
+  assert.match(fields["#mbody"].innerHTML, /Homestead did not answer\. Try again in a moment\./);
 });
