@@ -36,6 +36,27 @@ class MaintenanceSafetyTests(unittest.TestCase):
         pod["metadata"]["ownerReferences"][0]["uid"] = ""
         self.assertNotIn("instance_manager", row())
 
+    def test_upgrade_controller_only_uses_read_only_certificate_directories(self):
+        import homestead_managed_restart as guard
+        app = "system-upgrade-controller"
+        pod = copy.deepcopy(self.pod)
+        pod["metadata"].update(namespace="system-upgrade", name=app + "-hash-pod",
+            ownerReferences=[dict(kind="ReplicaSet", uid="rs", name=app + "-hash", apiVersion="apps/v1", controller=True)])
+        mount = dict(name="certs", mountPath="/etc/ssl", readOnly=True)
+        volume = dict(name="certs", hostPath={"path":"/etc/ssl"})
+        pod["spec"].update(volumes=[volume], containers=[dict(name=app, image="rancher/" + app + ":v1", volumeMounts=[mount])])
+        def effects():
+            rows = maintenance.inventory(self.get, [pod])["local_storage"]
+            return guard._local_effects(rows, [])
+        for path in maintenance.CONTROLLER_CERTS:
+            mount["mountPath"] = volume["hostPath"]["path"] = path
+            self.assertEqual(len(effects()), 1)
+        for obj, change in [(mount, {"readOnly":False}), (mount, {"subPath":"private"}),
+                            (pod["metadata"], {"namespace":"lab"}), (volume, {"hostPath":{"path":"/etc"}}),
+                            (pod["spec"], {"initContainers":[{}]}), (pod["spec"]["containers"][0], {"image":"another"})]:
+            with mock.patch.dict(obj, change):
+                self.assertEqual(effects(), [])
+
     def test_csi_socket_requires_controller_and_exact_mount(self):
         import homestead_managed_restart as guard
         for app in ("csi-attacher", "csi-provisioner", "csi-resizer", "csi-snapshotter"):

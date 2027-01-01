@@ -1,4 +1,6 @@
-"""One approved kernel restart. Never bypass drain or permit an attached last replica."""
+"""One approved restart. Never bypass drain or permit an attached last replica."""
+import hashlib
+import json
 import time
 
 import homestead_objectstore as STORE
@@ -90,7 +92,33 @@ def _detached(disk, replica):
             and replica["status"].get("currentState") == "stopped")
 
 
-def review(read, plan, volume):
+def _controller(obj, kind):
+    refs = [r for r in obj["metadata"].get("ownerReferences", []) if r.get("controller") is True]
+    _require(len(refs) == 1 and refs[0].get("kind") == kind and refs[0].get("apiVersion") == "apps/v1"
+             and refs[0].get("uid") and refs[0].get("name"), "Cannot verify who manages backup storage.")
+    return refs[0]
+
+
+def store_consumer(read, store, host):
+    """The only consumer must be the managed Deployment, even across hosts."""
+    ns, name = STORE.NS, STORE.NAME
+    pods = [p for p in _items(read, f"/api/v1/namespaces/{ns}/pods")
+            if p["status"].get("phase") not in ("Succeeded", "Failed")
+            and any((v.get("persistentVolumeClaim") or {}).get("claimName") == name
+                    for v in p["spec"].get("volumes", []))]
+    _require(len(pods) == 1 and host and pods[0]["spec"].get("nodeName") == host
+             and pods[0]["status"]["phase"] == "Running"
+             and any(c["type"] == "Ready" and c["status"] == "True" for c in pods[0]["status"]["conditions"]),
+             "Wait for one healthy backup service to be the only user of the volume.")
+    rs = _controller(pods[0], "ReplicaSet")
+    obj = read(f"/apis/apps/v1/namespaces/{ns}/replicasets/{rs['name']}")
+    owner = _controller(obj, "Deployment")
+    _require(rs["uid"] == _uid(obj) and owner["uid"] == _uid(store) and owner["name"] == name,
+             "Cannot verify the backup service on the other host.")
+    return {"pod_uid": _uid(pods[0]), "app_host": host}
+
+
+def review(read, plan, volume, *, standalone=False):
     """Only an idle detached claim or the local managed store can wait for the host."""
     _require(volume["copies_wanted"] == 1 and volume["last_copy_here"] and volume["risk"] == "unavailable"
              and "rebuilding_pct" not in volume, "Only one complete, healthy copy can be reviewed.")
@@ -104,15 +132,62 @@ def review(read, plan, volume):
     else:
         key = f"Deployment/{ns}/{pvc}"
         _require((ns, pvc) == (STORE.NS, STORE.NAME) and disk["status"]["state"] == "attached"
-                 and disk["status"]["robustness"] == "healthy" and disk["status"]["currentNodeID"] == plan["node"]
-                 and replica["status"]["currentState"] == "running"
-                 and any(h["id"] == key and "wait" in h["options"] and h["here"] == 1 for h in plan["hold"]),
+                 and disk["status"]["robustness"] == "healthy" and replica["status"]["currentState"] == "running",
                  "This app cannot be paused automatically.")
         store = _store(read, ns, pvc)
+        host = disk["status"]["currentNodeID"]
+        if standalone:
+            identity.update(store_consumer(read, store, host))
+        else:
+            _require(host == plan["node"] and any(h["id"] == key and "wait" in h["options"] and h["here"] == 1
+                                                 for h in plan["hold"]), "This app cannot be paused automatically.")
         _require(store["spec"].get("replicas") == 1 and store["status"].get("readyReplicas") == 1
                  and not STORE._store_busy(), "Wait for backups, restores and transfers to finish.")
         identity.update(workload=key, deployment_uid=_uid(store), generation=store["metadata"]["generation"])
     return dict(identity, policy_uid=_uid(setting), node_uid=plan["node_uid"])
+
+
+def restart_plan(read, plan, volume):
+    """Bind consent to this disk, any consumer, single replica, policy and host review."""
+    entry = review(read, plan, volume, standalone=True)
+    downtime = {volume["name"]: entry}
+    token = hashlib.sha256(json.dumps([plan["review_token"], downtime], sort_keys=True).encode()).hexdigest()
+    result = dict(plan, downtime=downtime, review_token=token, ready=True, blockers=[], overridable=[])
+    if volume["detached"]:
+        _require(not entry.get("workload"), "The disk is no longer idle. Review the restart again.")
+        return dict(result, idle_disk=entry["claim"])
+    key = entry.get("workload")
+    _require(key and entry.get("app_host"), "Check the backup service and its attached disk.")
+    other = [h for h in plan["hold"] if h["id"] != key]
+    held = [h for h in plan["hold"] if h["id"] == key]
+    local = entry["app_host"] == plan["node"]
+    _require((not held and not local) or (local and len(held) == 1 and held[0]["here"] == 1
+             and "wait" in held[0]["options"]), "The backup service moved. Review the host again.")
+    pause = dict(id=key, kind="Deployment", ns=STORE.NS, name=STORE.NAME, here=int(local), elsewhere=int(not local),
+                 hosts=[], options=["wait"], default="wait", why="Backup storage pauses until the host returns.",
+                 downtime=entry)
+    return dict(result, hold=other + [pause],
+                store_pause={"claim": entry["claim"], "host": entry["app_host"], "workload": key})
+
+
+def store_returned(read, plan):
+    """A successful scale-up request alone cannot prove the backup service returned."""
+    try:
+        (name, entry), = plan["downtime"].items()
+        ns, pvc = entry["claim"].split("/")
+        store = _store(read, ns, pvc)
+        status = store["status"]
+        if (_uid(store) != entry["deployment_uid"] or store["spec"]["replicas"] != 1
+                or status.get("observedGeneration") != store["metadata"]["generation"]
+                or status.get("readyReplicas") != 1):
+            return False
+        facts, disk, replica = _identity(read, plan["node"], name, entry["claim"])
+        consumer = store_consumer(read, store, disk["status"]["currentNodeID"])
+        return (all(entry[k] == v for k, v in facts.items()) and consumer["pod_uid"] != entry["pod_uid"]
+                and disk["status"]["state"] == "attached" and disk["status"]["robustness"] == "healthy"
+                and replica["status"]["currentState"] == "running")
+    except Exception:
+        return False
 
 
 def check_stopped(read, plan, job, *, wait=False):

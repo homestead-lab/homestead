@@ -205,6 +205,10 @@ def stop(item, job):
                 or obj["spec"].get("replicas") != 1):
             raise ValueError("Backup storage changed. Review the restart again.")
         import homestead_objectstore as STORE
+        if approved.get("pod_uid"):
+            import homestead_restart_downtime as DOWNTIME
+            if DOWNTIME.store_consumer(kget, obj, approved["app_host"])["pod_uid"] != approved["pod_uid"]:
+                raise ValueError("The backup service changed. Review the restart again.")
         if STORE._store_busy():
             raise ValueError("Wait for backups, restores and transfers to finish.")
     if mark and mark != job and _left_by_ended_job(obj, item, mark):
