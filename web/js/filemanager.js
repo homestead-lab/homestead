@@ -33,6 +33,14 @@ function fmWhen(seconds) {
   return fmtAt(seconds);
 }
 
+// An earlier year's full timestamp overflows the Modified column. Keep
+// the exact local time on hover and in the side-by-side restore review.
+function fmModified(seconds) {
+  const date = new Date(seconds * 1000);
+  if (!seconds || !Number.isFinite(date.getTime()) || date.getFullYear() === new Date().getFullYear()) return fmWhen(seconds);
+  return `<time title="${esc(fmWhen(seconds))}">${date.toLocaleDateString("sv-SE")}</time>`;
+}
+
 /* The helper opens a volume on the node it is attached to, beside the app
    using it; a shared (ReadWriteMany) one opens anywhere. Only a
    ReadWriteOncePod claim, which one pod alone may mount, needs the app
@@ -163,7 +171,7 @@ function fmPaintPane(index) {
           <span class="fm-size dim xs">${e.kind === "dir" ? "folder" : fileSize(e.size)}</span>
           <span class="fm-perm mono xs" title="${esc(e.mode)}">${fmMode(e.mode)}</span>
           <span class="fm-own xs">${esc(e.user ?? e.uid)}:${esc(e.group ?? e.gid)}</span>
-          <span class="fm-when dim xs">${fmWhen(e.modified)}</span></div>`).join("") || '<div class="fm-empty dim">This folder is empty.</div>'}
+          <span class="fm-when dim xs">${fmModified(e.modified)}</span></div>`).join("") || '<div class="fm-empty dim">This folder is empty.</div>'}
       </div>${pane.listing.truncated ? '<div class="dim xs">Only the first 500 entries are listed.</div>' : ""}`;
   // A snapshot pane names its snapshot instead of offering other volumes, and
   // has no way to change anything: its write tools are not drawn at all.
