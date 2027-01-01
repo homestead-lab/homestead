@@ -512,6 +512,79 @@ class PreviewTests(Runs):
     def row(self, answer, name):
         return next(h for h in answer["hosts"] if h["node"] == name)
 
+    def security_review(self, *names):
+        for name in names:
+            facts = self.hosts.facts[name]
+            facts.update(id="ubuntu", package_manager="apt", refreshed=True, security=1)
+            facts["updates"][0]["security"] = True
+        return ROLLOUT.ROUTES[("GET", "/api/os-updates/preview")][1](
+            types.SimpleNamespace(query={"node": list(names), "scope": ["security"]}))
+
+    @mock.patch.object(ROLLOUT.CANARY, "pick", lambda names, own: "node-b")
+    def test_security_approval_excludes_kernel_restart_and_unrelated_storage_changes(self):
+        self.hosts.facts["node-a"]["updates"].append({"name": "vim", "security": False})
+        self.hosts.facts["node-a"]["updates"][1]["security"] = True
+        review = self.security_review("node-a", "node-b")
+        self.assertTrue(review["security_only"])
+        self.assertEqual(["curl"], [u["name"] for u in self.row(review, "node-a")["updates"]])
+        token = review["review_token"]
+        self.add(*orphans_on_node_a())
+        self.assertEqual(409, self.post(nodes=["node-a","node-b"], review_token=token).code)
+        with self.assertRaises(ValueError):
+            self.post(scope="security", nodes=["node-a","node-b"], restart="when-needed", review_token=token)
+        self.post(scope="security", nodes=["node-a","node-b"], restart="never", review_token=token)
+        run = ROLLOUT._load()["rollout"]
+        self.assertEqual("never", run["restart"])
+        self.assertEqual({"node-a":["curl"], "node-b":["curl"]}, run["reviewed_security"])
+        self.assertEqual("Install security updates on 2 hosts", ROLLOUT.title(run))
+
+    def test_security_review_refuses_different_packages_even_after_approval(self):
+        token = self.security_review("node-b")["review_token"]
+        args = dict(scope="security", nodes=["node-b"], restart="never", review_token=token)
+        self.hosts.facts["node-b"]["updates"][0]["name"] = "openssl"
+        stale = self.post(**args)
+        self.assertEqual(409, stale.code)
+        self.assertTrue(stale.body["preview"]["security_only"])
+        args["review_token"] = stale.body["preview"]["review_token"]
+        self.post(**args)
+        self.hosts.facts["node-b"]["updates"][0]["name"] = "curl"
+        done = self.run_it()
+        self.assertEqual("failed", done["status"])
+        self.assertIn("Security packages changed", done["message"])
+        self.assertFalse(self.hosts.began)
+
+    def test_manual_security_run_uses_the_restricted_installer_and_checks_health(self):
+        token = self.security_review("node-b")["review_token"]
+        self.post(scope="security", nodes=["node-b"], restart="never", review_token=token)
+        with mock.patch.object(self.hosts, "start_security", create=True) as install, \
+             mock.patch.object(ROLLOUT.AUTO, "health", return_value={}) as health, \
+             mock.patch.object(ROLLOUT.CANARY, "checks", return_value=""), \
+             mock.patch.object(ROLLOUT.CANARY, "watch", return_value=("go", "")):
+            done = self.run_it()
+        self.assertEqual("succeeded", done["status"], done["message"])
+        install.assert_called_once()
+        self.assertEqual(2, health.call_count)
+        self.assertFalse(self.hosts.began)
+        self.assertFalse(self.sent)
+
+    @mock.patch.object(ROLLOUT.CANARY, "pick", lambda names, own: "node-b")
+    def test_security_packages_never_restart_or_continue_past_restart_needed(self):
+        token = self.security_review("node-b", "node-c")["review_token"]
+        self.post(scope="security", nodes=["node-b", "node-c"], restart="never", review_token=token)
+        def finish(name):
+            self.hosts.facts[name] = host_facts([], reboot=True)
+            return {"running": False, "code": "0"}
+        with mock.patch.object(self.hosts, "start_security", create=True) as install, \
+             mock.patch.object(self.hosts, "upgrade_state", side_effect=finish), \
+             mock.patch.object(ROLLOUT.AUTO, "health", return_value={}), \
+             mock.patch.object(ROLLOUT.CANARY, "checks", return_value=""):
+            done = self.run_it()
+        self.assertEqual("stopped", done["status"], done["message"])
+        self.assertTrue(done["results"][0]["restart_needed"])
+        self.assertFalse(self.sent)
+        self.assertFalse(ROLLOUT.stopped_after_first())
+        install.assert_called_once()
+
     def test_it_is_for_admins_like_the_start_it_reviews(self):
         self.assertEqual("admin", ROLLOUT.ROUTES[("GET", "/api/os-updates/preview")][0])
 

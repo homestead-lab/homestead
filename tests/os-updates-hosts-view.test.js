@@ -17,7 +17,10 @@ function setup({ report = {}, previews = {}, role = "admin", start = null, inven
     esc: s => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"),
     can: need => need !== "admin" || role === "admin",
     icon: () => "", tip: () => "", fmtAgo: s => `${Math.round(s)}s ago`, fmtUp: s => `${Math.round(s)}s`, sizeText: x => `${x}`,
-    modal: (title, body) => { steps.push(`modal ${title}`); fields["#mbody"].innerHTML = body; },
+    modal: (title, body) => {
+      steps.push(`modal ${title}`); fields["#mbody"].innerHTML = body;
+      if (/osuReviewLoading/.test(body)) fields["#osuReviewLoading"] = {};
+    },
     childModal: (title, body) => {
       steps.push(`child ${title}`); fields["#mbody"].innerHTML = body;
       if (/osuReviewLoading/.test(body)) fields["#osuReviewLoading"] = {};
@@ -62,25 +65,24 @@ const HOSTS = {
 const report = (extra = {}) => ({ applies: true, every_s: 21600, checking: {}, hosts: HOSTS, last: null, rollout: null,
   settings: { schedule: { enabled: false, days: ["sun"], hour: 3 }, reboot: "when-needed", one_copy: false, manage: "ubuntu" }, ...extra });
 const running = { id: "os-1", status: "running", nodes: ["node-a", "node-c"], index: 0, node: { name: "node-a" }, message: "node-a: installing", results: [] };
-test("Host updates explains when security fixes need a manual run and when to wait", async () => {
-  const settings = { ...report().settings, manage: "homestead" };
-  const paint = async (extra = {}, role = "admin") => {
-    const t = setup({ report: report({settings, ...extra}), role });
-    t.c.currentCombinationMove = () => ({status: "running"});
+test("Host updates offers direct security review only to admins when available", async () => {
+  const paint = async (extra = {}, role = "admin", moving = false) => {
+    const t = setup({ report:report(extra), role });
+    t.c.currentCombinationMove = () => moving;
     await t.c.osUpdatesCardPaint();
     return t.fields["#settingsHostUpdates"].innerHTML;
   };
   const html = await paint();
-  assert.match(html, /Security updates need manual review/);
-  assert.match(html, /ui-notice-first">Wait for the cluster upgrade to finish/);
-  assert.match(html, /Open Manage host updates/);
+  assert.match(html, /Review security updates/);
+  assert.match(html, /reviewSecurityUpdates/);
   assert.match(html, /only if required and safety checks pass/);
+  assert.match(await paint({}, "admin", true), /Wait for the cluster upgrade/);
   assert.match(await paint({}, "viewer"), /Ask an administrator/);
-  for (const extra of [{settings:report().settings}, {settings:{...settings,schedule:{enabled:true}}},
-    {rollout:running}, {hosts:{"node-c":HOSTS["node-c"]}}]) {
-    assert.doesNotMatch(await paint(extra), /Security updates need manual review/);
+  for (const extra of [{rollout:running}, {hosts:{"node-c":HOSTS["node-c"]}}]) {
+    assert.doesNotMatch(await paint(extra), /reviewSecurityUpdates/);
   }
 });
+
 const previewHost = (node, extra = {}) => ({ node, ready: true, updates: [pkg("curl")], security: 0, reboot: false, reboot_for: "", at: 1,
   homestead_here: false, restart_refusal: "", restart_unread: "", busy: "", ...extra });
 const preview = (hosts, extra = {}) => ({ hosts, restart_policy: "when-needed", one_copy: false, blocked: "", review_token: "tok", ...extra });
@@ -370,7 +372,9 @@ test("a review out of date is shown again, fresh, and nothing started", async ()
   await reviewGo(t);
   assert.equal(reads, 2, "read again");
   assert.match(t.html(), /3 waiting/);
-  assert.ok(t.toasts.some(([, m]) => /review it again/.test(m)));
+  assert.match(t.html(), /Packages changed on node-a/);
+  assert.match(t.html(), /nothing started/);
+  assert.equal(t.toasts.length, 0);
   assert.equal(t.steps.filter(s => s.startsWith("job")).length, 0);
   assert.equal(t.steps.filter(s => s.startsWith("child")).length, 1, "the same dialog, not another on top");
   assert.equal(t.steps.filter(s => s === "close").length, 0);
@@ -907,4 +911,37 @@ test("beside the weekly window, Settings says a kernel update installs in it wit
   const t = await opened({ state: { settings: { schedule: { enabled: true, days: ["sun"], hour: 3 }, reboot: "when-needed", one_copy: false, manage: "homestead" } } });
   const windowFields = between(t.html(), 'id="osu_window"', 'id="osu_reboot"');
   assert.match(words(windowFields), /Kernel updates install in the window too, with no review of each run\. Under Validated only, only tested kernels install\./);
+});
+
+test("security review replaces a stale approval in place and never broadens or replays it", async () => {
+  const offered = (token, names) => preview([previewHost("node-a", {
+    updates:names.map(n=>pkg(n,true)), security:names.length,
+  })], {security_only:true, review_token:token, restart_policy:"never"});
+  const changed = offered("new", ["openssl","curl"]);
+  const conflict = Object.assign(new Error("Expired"), {status:409, body:{preview:changed}});
+  const t = setup({report:report(), previews:offered("old", ["openssl"]), start:body=>body.review_token==="old" ? conflict : null});
+  await t.c.reviewSecurityUpdates();
+  assert.match(t.html(), /Install security updates/);
+  assert.doesNotMatch(t.html(), /osu_review_restart|osu_review_one_copy|storage preparation/);
+  assert.ok(t.reads.includes("/api/os-updates/preview?node=node-a&scope=security"));
+  t.fields["#osu_review_go"] = {disabled:false};
+  await t.c.osUpdatesReviewedApply();
+  assert.deepEqual(t.sent,[{nodes:["node-a"],scope:"security",restart:"never",review_token:"old"}]);
+  assert.equal(t.reads.filter(url=>url.includes("preview")).length,1);
+  assert.match(t.html(), /Packages changed on node-a/);
+  assert.match(t.html(), /2 security updates/);
+  assert.equal(t.toasts.length,0);
+  await t.c.osUpdatesReviewedApply();
+  assert.equal(t.sent[1].review_token,"new");
+  assert.ok(t.steps.includes("job job-1"));
+});
+
+test("security reviews never substitute a full OS update or another host", async () => {
+  for (const offer of [preview([previewHost("node-a")]), preview([previewHost("node-b")], {security_only:true})]) {
+    const t = setup({report:report(),previews:offer});
+    await t.c.reviewSecurityUpdates("node-a");
+    assert.doesNotMatch(t.html(), /osu_review_go/);
+    await t.c.osUpdatesReviewedApply();
+    assert.equal(t.sent.length,0);
+  }
 });

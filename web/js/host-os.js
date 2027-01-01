@@ -477,18 +477,21 @@ window.osUpdatesCardPaint = async signal => {
     const windowText = schedule.enabled ? `${days} at ${String(schedule.hour ?? 0).padStart(2, "0")}:00 ${schedule.tz || ""}` : "Weekly window off";
     const check = r.checking || {};
     const manual = !r.automatic?.security && s.manage === "homestead" && schedule.enabled === false;
-    const needsReview = manual && !run && !check.running && Object.values(r.hosts || {}).some(h => h.security > 0 && !h.upgrading);
-    const moving = needsReview && typeof currentCombinationMove === "function" && currentCombinationMove();
-    const action = can("admin") ? "Open Manage host updates to review packages or set a weekly window."
-      : "Ask an administrator to review the waiting packages.";
+    const waiting = !run && !check.running ? securityHosts(r) : [];
+    const moving = waiting.length && typeof currentCombinationMove === "function" && currentCombinationMove();
+    const securityAction = !waiting.length ? "" : !can("admin")
+      ? "Ask an administrator to review security updates."
+      : moving ? "Wait for the cluster upgrade to finish."
+      : UI.button("Review security updates", "reviewSecurityUpdates()", {kind:"pri", attrs:'data-need="admin"'});
     // Written only when the markup changed, so a button someone is on keeps focus while a check runs.
     paintPart(card, header(`${can("admin")
       ? UI.button(check.running ? "Checking hosts…" : "Check now", "osUpdatesCheckAll()", { icon: check.running ? "" : "refresh", id: "osuCheckAll", attrs: `data-need="admin"${check.running ? " disabled" : ""}` })
       : UI.button("Reload", "osUpdatesCardPaint()")}${can("admin")
-      ? UI.button("Manage host updates", "osUpdates()", { attrs: 'data-need="admin"' }) : UI.chip("admin managed")}`) +
+      ? UI.button("All updates & settings", "osUpdates()", { attrs: 'data-need="admin"' }) : UI.chip("admin managed")}`) +
       `<div class="ui-stack">
-        ${needsReview ? UI.callout("warn", "Security updates need manual review",
-          (moving ? "Wait for the cluster upgrade to finish. " : "") + "The weekly window is off. " + action) : ""}
+        ${waiting.length ? `<div class="osu-security"><div><b>Security updates on ${osuHosts(waiting.length)}</b>
+          <div class="small dim">${r.automatic?.security ? "Scheduled for the maintenance window." : "Install security fixes separately from other updates."}</div></div>
+          <div>${securityAction}</div></div>` : ""}
         ${run ? UI.progress(Math.round((run.index || 0) * 100 / Math.max(1, (run.nodes || []).length)),
           {label: "Updating hosts one at a time", detail: run.message || ""}) : ""}
         ${last ? UI.callout(osLastTone(last), osUpdatesLastRun(last), `${esc(last.message || "")}${osUpdatesSkipLine(r, "<br>")}`)
@@ -618,7 +621,7 @@ const osUpdatesLastRun = last => osRestartDeferred(last) ? "Last update left a r
 // A run that stopped after its first host (homestead_os_rollout.stopped_after_first), which Continue finishes.
 const osUpdatesContinuable = r => {
   const last = r?.rollout;
-  return last && last.status === "stopped" && last.canary && (last.canary_failed || last.canary_unrestarted) ? last : null;
+  return last && last.status === "stopped" && !last.reviewed_security && !last.automatic && last.canary && (last.canary_failed || last.canary_unrestarted) ? last : null;
 };
 // The hosts the last run left for the one-copy question (#1696): its two answers open their review.
 const osuOneCopyLeft = r => r?.rollout && r.rollout.status !== "running"
@@ -723,7 +726,7 @@ window.osUpdatesReviewPicked = () => osUpdatesReview(osUpdatesTicked());
    restart they would refuse is not offered here: that host would restart before
    it has installed. It installs, it waits, and its row then offers Restart…. */
 const OSU_REVIEW_TITLE = nodes => nodes === null ? "Review every host" : nodes.length === 1 ? `Update ${nodes[0]}` : `Update ${osuHosts(nodes.length)}`;
-const OSU_REVIEW_LOADING = '<div id="osuReviewLoading" class="empty"><span class="spin2"></span> checking the hosts</div>';
+const OSU_REVIEW_LOADING = '<div id="osuReviewLoading" class="osu-loading" role="status"><span class="spin2"></span> Checking host updates…</div>';
 /* One notice per dialog: a lone host's verdict is the notice, while several
    hosts', or one under "can't start", are plain lines. The verdict answers
    "After installing" (#1494). A restart refused is a line per reason: its
@@ -820,6 +823,39 @@ function osUpdatesReviewFirstHtml(review, picked) {
       choices.map(n => `<option value="${esc(n)}"${n === picked ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>
       ${first.fallback ? `<p class="small dim">${esc(first.fallback)}</p>` : ""}</div>`;
 }
+const securityHosts = report => Object.entries(report.hosts || {}).filter(([,h]) => h.security > 0 && !h.upgrading).map(([name]) => name);
+window.reviewSecurityUpdates = (host = "") => {
+  if (!can("admin")) return;
+  osuOneCopyChosen = null;
+  return OSU_REVIEW().open({security:true, host});
+};
+function securityReviewHtml(review) {
+  const hosts = review.hosts, wait = hosts.length > 1 && osuWait(review.soak_s);
+  return `<div class="ui-stack osu-security-review">
+    ${review.blocked ? UI.callout("warn", "Cannot start yet", esc(review.blocked)) : ""}
+    <div><b>Security fixes only</b><div class="small dim">No kernel upgrades. If a restart is needed, the job stops and leaves the host running.</div></div>
+    <div class="osu-steps">${hosts.map((h,i) => `<div class="osu-step">
+      <span class="osu-num">${i+1}</span><div><b>${esc(h.node)}</b>
+      ${UI.more(`${h.updates.length} security update${h.updates.length === 1 ? "" : "s"}`, `<div class="hos-updates">${h.updates.map(u=>UI.chip(u.name)).join("")}</div>`, false, `osu-${h.node}`)}
+      </div></div>${!i && wait ? `<div class="osu-watch">Monitor ${esc(h.node)} for ${esc(osuSpan(wait))}</div>` : ""}`).join("")}</div>
+    <div class="small dim">${hosts.length > 1 ? "Homestead checks each host before moving to the next. " : ""}Follow progress in Jobs.</div>
+    ${UI.actions(UI.button("Cancel", "closeModal()", {attrs:'data-dialog-dismiss="true"'}) +
+      UI.button("Install security updates", "osUpdatesReviewedApply()", {kind:"pri", id:"osu_review_go", attrs:'data-need="admin"', disabled:!!review.blocked}))}
+    </div>`;
+}
+function changedReview(before, after) {
+  const differences = [];
+  for (const host of after.hosts) {
+    const old = before.hosts.find(h => h.node === host.node);
+    const packages = h => JSON.stringify(h.updates.map(u => [u.name,u.version,!!u.security]).sort());
+    if (!old || packages(old) !== packages(host) || old.security !== host.security) differences.push(`Packages changed on ${host.node}.`);
+    else if (old.restart_refusal !== host.restart_refusal || old.reboot !== host.reboot || !!old.restart_unread !== !!host.restart_unread)
+      differences.push(`Restart checks changed on ${host.node}.`);
+    else if (old.kernel_update?.target_id !== host.kernel_update?.target_id) differences.push(`Kernel update changed on ${host.node}.`);
+  }
+  if (before.soak_s !== after.soak_s || before.first_host?.name !== after.first_host?.name) differences.push("The first host or monitoring time changed.");
+  return UI.callout("warn","Review updated · nothing started",esc((differences.join(" ") || "The previous approval is out of date.") + " Check the new plan before installing."));
+}
 function osUpdatesReviewHtml(review, restart, chosen, oneCopy) {
   const names = review.hosts.map(h => h.node), several = names.length > 1;
   const saved = review.first_host || {}, first = chosen ?? ((saved.choices || []).includes(saved.chosen) ? saved.chosen : "");
@@ -833,13 +869,14 @@ function osUpdatesReviewHtml(review, restart, chosen, oneCopy) {
       : `Update <b>${esc(names[0])}</b>. ${others}`)}
     ${several && osuWait(review.soak_s) ? `<p class="small">Monitor the first host for ${esc(osuSpan(osuWait(review.soak_s)))}.</p>` : ""}
     ${kernels.map(kernelUpdateReview).join("")}
-    ${several ? UI.button("Prepare storage for faster restarts", `restartPrep(${JSON.stringify(names)})`, {attrs:'data-need="admin"'}) : ""}
+
     ${review.hosts.map(h => several ? UI.section(h.node, osUpdatesReviewHost(h, true, true)) : osUpdatesReviewHost(h, false, !!review.blocked)).join("")}
     <div class="f"><label for="osu_review_restart">After installing</label><select id="osu_review_restart" onchange="osUpdatesReviewRestart()">
       <option value="when-needed"${restart === "when-needed" ? " selected" : ""}>Restart ${several ? "a host" : "it"} if an update needs one, drained first</option>
       <option value="never"${restart === "never" ? " selected" : ""}>Do not restart (restart manually)</option></select></div>
     ${osUpdatesOneCopyField(review, oneCopy)}
-    ${osUpdatesReviewFirstHtml(review, first)}
+    ${several ? UI.more("First host and storage preparation", osUpdatesReviewFirstHtml(review, first) +
+      `<div class="osu-prep">${UI.button("Prepare storage for faster restarts", `restartPrep(${JSON.stringify(names)})`, {attrs:'data-need="admin"'})}</div>`) : ""}
     ${several ? "" : `<div class="osu-verdict">${osUpdatesVerdict(review.hosts[0], !!review.blocked)}</div>`}
     ${UI.actions(UI.button("Cancel", "modalBack()", { attrs: 'data-dialog-dismiss="true"' })
       + UI.button(OSU_REVIEW_TITLE(names), "osUpdatesReviewedApply()", { kind: "pri", id: "osu_review_go", attrs: 'data-need="admin"', disabled: !!review.blocked }))}
@@ -850,19 +887,48 @@ let osuReviewFlow = null;
 let osuRestartChosen = null, osuFirstChosen = null, osuOneCopyChosen = null;
 const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
   // Reading again from the review itself redraws it, not another dialog on top.
-  loading: nodes => { osuRestartChosen = $("#osu_review_go") ? $("#osu_review_restart")?.value || null : null;
+  loading: nodes => {
+    if (nodes?.previous) {
+      osuOneCopyChosen = null;
+      return;
+    }
+    if (nodes?.security) {
+      osuFirstChosen = osuRestartChosen = null;
+      modal(nodes.host ? `Security updates · ${nodes.host}` : "Security updates", OSU_REVIEW_LOADING);
+      return;
+    }
+    osuRestartChosen = $("#osu_review_go") ? $("#osu_review_restart")?.value || null : null;
     osuFirstChosen = $("#osu_review_go") ? $("#osu_review_first")?.value ?? null : null;
-    if ($("#osu_review_go")) osuOneCopyChosen = $("#osu_review_one_copy")?.value ?? osuOneCopyChosen; if ($("#osu_review_go")) { $("#osu_review_go").disabled = true; $("#mbody").innerHTML = OSU_REVIEW_LOADING; } else childModal(OSU_REVIEW_TITLE(nodes), OSU_REVIEW_LOADING, true); },
+    if ($("#osu_review_go")) {
+      osuOneCopyChosen = $("#osu_review_one_copy")?.value ?? osuOneCopyChosen;
+      $("#osu_review_go").disabled = true;
+      $("#mbody").innerHTML = OSU_REVIEW_LOADING;
+    } else childModal(OSU_REVIEW_TITLE(nodes), OSU_REVIEW_LOADING, true);
+  },
   live: () => !!$("#osuReviewLoading") || !!$("#osu_review_go"),
   preview: async requested => {
-    let nodes = requested;
+    let nodes = requested?.previous ? requested.previous.hosts.map(h => h.node) : requested;
+    if (requested?.security && !requested.previous) {
+      const report = await api("/api/os-updates");
+      if (osUpdatesRunning(report) || report.checking?.running) throw Error("An update or check is running. Wait for it to finish, then try again.");
+      nodes = securityHosts(report).filter(name => !requested.host || name === requested.host);
+      if (!nodes.length) throw Error("No hosts have security updates waiting. Check Host updates for current status.");
+    }
     if (requested === null) {
       const inventory = await api("/api/nodes");
       if (!Array.isArray(inventory) || !inventory.length || inventory.some(h => !h?.name)) throw Error("The full host list could not be read. Refresh Hosts and try again.");
       nodes = inventory.map(h => h.name);
     }
-    const review = await api(`/api/os-updates/preview?${new URLSearchParams(nodes.map(node => ["node", node]))}`);
-    if (requested === null && (review.hosts.length !== nodes.length || !nodes.every(n => review.hosts.some(h => h.node === n && h.at)))) {
+    const query = new URLSearchParams(nodes.map(node => ["node", node]));
+    if (requested?.security) query.set("scope","security");
+    const review = requested?.fresh || await api(`/api/os-updates/preview?${query}`);
+    if (requested?.security && (review.restart_policy !== "never" || review.hosts.some(h =>
+        h.kernel_update?.kernel || h.updates.some(u => !u.security) || (!review.blocked && !h.updates.length)))) {
+      throw Error("Cannot confirm a security-only update. Check host updates again.");
+    }
+    if (!!requested?.security !== !!review.security_only || !review.review_token || review.hosts.length !== nodes.length ||
+        !nodes.every(n => review.hosts.some(h=>h.node===n))) throw Error("The update review is incomplete. Reload Homestead and check again.");
+    if (requested === null && review.hosts.some(h => !h.at)) {
       throw Error("Package information is missing for one or more hosts. Use Check now under Host updates, then review every host again.");
     }
     if (review.hosts.some(h => h.kernel_update?.kernel && !kernelUpdateReview(h.kernel_update))) {
@@ -873,10 +939,15 @@ const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
     }
     return review;
   },
-  render: review => {
-    $("#mbody").innerHTML = osUpdatesReviewHtml(review, osuRestartChosen || review.restart_policy,
+  render: (review, input) => {
+    const notice = input?.previous ? changedReview(input.previous, review) : "";
+    $("#mbody").innerHTML = notice + (review.security_only ? securityReviewHtml(review) : osUpdatesReviewHtml(review, osuRestartChosen || review.restart_policy,
       osuFirstChosen !== null && (osuFirstChosen === "" || (review.first_host?.choices || []).includes(osuFirstChosen)) ? osuFirstChosen : undefined,
-      osuOneCopyChosen);
+      osuOneCopyChosen));
+    if (notice) {
+      $("#mbody").scrollTop = 0;
+      $("#mbody").querySelector?.(".ui-callout")?.scrollIntoView?.({block:"nearest"});
+    }
     if (window.applyRole) applyRole();
     osUpdatesReviewRestart();
     OSU_REVIEW().ready();
@@ -890,17 +961,24 @@ const OSU_REVIEW = () => osuReviewFlow ||= UI.reviewFlow({
     button.textContent = "Starting…";
     const r = await api("/api/os-updates/start", { method: "POST", headers: { "Content-Type": "application/json" },
       // No first host on a run of one: the server then has none to choose.
-      body: JSON.stringify({ nodes: review.hosts.map(h => h.node), restart: $("#osu_review_restart").value, review_token: review.review_token,
+      body: JSON.stringify(review.security_only ?
+        { nodes: review.hosts.map(h => h.node), scope:"security", restart:"never", review_token:review.review_token } :
+        { nodes: review.hosts.map(h => h.node), restart: $("#osu_review_restart").value, review_token: review.review_token,
         canary: $("#osu_review_first")?.value, ...osuOneCopyAnswer() }) });
     if (r.operation && window.noteOperation) noteOperation(r.operation);
     toast(r.detail, "ok");
     closeModal(false);
-    osUpdates();
+    if (review.security_only) {
+      if (r.operation?.id && window.openJob) openJob(r.operation.id);
+    } else osUpdates();
     osUpdatesCardPaint();
   },
   conflict: (error, review) => {
-    toast(error.message, "warn");
-    return OSU_REVIEW().open(review.hosts.map(h => h.node));
+    // Use the fresh review in the refusal. Never retry a write or reuse a one-copy approval.
+    const next = error.body?.preview;
+    osuRestartChosen = $("#osu_review_restart")?.value;
+    osuFirstChosen = $("#osu_review_first")?.value;
+    return OSU_REVIEW().open({previous:review, security:review.security_only, fresh:next?.review_token ? next : null});
   },
 });
 window.osUpdatesReview = nodes => { osuOneCopyChosen = null; return OSU_REVIEW().open(nodes); };
@@ -909,19 +987,24 @@ window.osUpdatesAllowOneCopy = (answer, nodes) => { osuOneCopyChosen = answer; r
 // With "do not restart", what the restart checks say is not this run's question.
 window.osUpdatesReviewRestart = () => {
   const never = $("#osu_review_restart")?.value === "never";
-  [...$$(".osu-verdict"), ...$$(".osu-one-copy")].forEach(box => { box.hidden = never; });
+  [...$$(".osu-verdict"), ...$$(".osu-one-copy"), ...$$(".osu-prep")].forEach(box => { box.hidden = never; });
 };
 window.osUpdatesReviewFirst = () => {
   const review = OSU_REVIEW().review, order = $("#osu_review_order");
   if (review && order) order.innerHTML = osuOrder(review, $("#osu_review_first")?.value || "");
 };
 window.osUpdatesReviewedApply = async () => {
-  const nodes = OSU_REVIEW().review?.hosts.map(h => h.node);
+  const previous = OSU_REVIEW().review;
   try { await OSU_REVIEW().apply(); }
   catch (e) {
     // Refused, or the answer was lost: the review is used up, so show a fresh one.
-    toast(e.message, "bad");
-    if (nodes) await OSU_REVIEW().open(nodes);
+    if (!previous?.security_only) toast(e.message, "bad");
+    if (previous && $("#osu_review_go")) {
+      if (previous.security_only) {
+        $("#mbody").innerHTML = UI.callout("warn", "Check Jobs before trying again", esc(e.message)) +
+          UI.actions(UI.button("Close", "closeModal()"));
+      } else await OSU_REVIEW().open(previous.hosts.map(h => h.node));
+    }
   }
 };
 

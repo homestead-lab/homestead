@@ -117,7 +117,7 @@ async function applyDeepLink(v, params) {
         toast("An administrator can manage host updates and restarts.", "info");
         return;
       }
-      if (params.panel === "package-updates") return osUpdatesReview([params.node]);
+      if (params.panel === "package-updates") return reviewSecurityUpdates(params.node);
       if (params.panel === "restart") return nodePowerReview(params.node, "reboot");
       return osUpdates();
     }

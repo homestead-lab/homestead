@@ -551,9 +551,15 @@ def start_security(name, facts, node, rollout):
         VALIDATED.require_idle_platform(OPS.stored(), OPS.TERMINAL)
         current = OS._load().get("rollout") or {}
         if current.get("stop") or current.get("id") != rollout["id"] or current.get("phase") != "starting-security":
-            raise ValueError("The scheduled security update changed.")
-        command = PACKAGE_POLICY.security_command(AUTO.security_packages(name, facts))
-        AUTO.require_window("security", rollout["automatic"])
+            raise ValueError("The security update changed. Review the waiting packages again.")
+        packages = AUTO.security_packages(name, facts)
+        command = PACKAGE_POLICY.security_command(packages)
+        if "reviewed_security" in rollout:
+            if (current.get("reviewed_security") != rollout["reviewed_security"] or current.get("restart") != "never"
+                    or sorted(packages) != rollout["reviewed_security"].get(name)):
+                raise ValueError("Review the security packages again before installing.")
+        else:
+            AUTO.require_window("security", rollout["automatic"])
         return _launch_command(name, "apt", command, f"Install security updates on {name}", node)
 
 
