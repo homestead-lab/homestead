@@ -1241,7 +1241,7 @@ have yet. Grant it once, wherever you use `kubectl` (a Rancher
 **Kubectl Shell** will do):
 
 ```bash
-kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.10.1-dev.17/deploy/rbac.yaml
+kubectl apply -f https://raw.githubusercontent.com/homestead-lab/homestead/v2.10.1-dev.18/deploy/rbac.yaml
 ```
 
 `deploy/rbac.yaml` holds only the permissions - the ServiceAccount, roles and
@@ -1252,7 +1252,7 @@ it cannot update its role.
 Command-line deployment is also available:
 
 ```bash
-TAG=2.10.1-dev.17 HOST=rancher@your-harvester-node ./scripts/deploy.sh
+TAG=2.10.1-dev.18 HOST=rancher@your-harvester-node ./scripts/deploy.sh
 ```
 
 ## Image update behaviour
