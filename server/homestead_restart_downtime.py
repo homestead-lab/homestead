@@ -147,9 +147,15 @@ def review(read, plan, volume, *, standalone=False):
     return dict(identity, policy_uid=_uid(setting), node_uid=plan["node_uid"])
 
 
-def store_plan(read, plan, volume):
-    """Bind consent to this app, attachment, single replica, policy and host review."""
+def restart_plan(read, plan, volume):
+    """Bind consent to this disk, any consumer, single replica, policy and host review."""
     entry = review(read, plan, volume, standalone=True)
+    downtime = {volume["name"]: entry}
+    token = hashlib.sha256(json.dumps([plan["review_token"], downtime], sort_keys=True).encode()).hexdigest()
+    result = dict(plan, downtime=downtime, review_token=token, ready=True, blockers=[], overridable=[])
+    if volume["detached"]:
+        _require(not entry.get("workload"), "The disk is no longer idle. Review the restart again.")
+        return dict(result, idle_disk=entry["claim"])
     key = entry.get("workload")
     _require(key and entry.get("app_host"), "Check the backup service and its attached disk.")
     other = [h for h in plan["hold"] if h["id"] != key]
@@ -160,10 +166,8 @@ def store_plan(read, plan, volume):
     pause = dict(id=key, kind="Deployment", ns=STORE.NS, name=STORE.NAME, here=int(local), elsewhere=int(not local),
                  hosts=[], options=["wait"], default="wait", why="Backup storage pauses until the host returns.",
                  downtime=entry)
-    downtime = {volume["name"]: entry}
-    token = hashlib.sha256(json.dumps([plan["review_token"], downtime], sort_keys=True).encode()).hexdigest()
-    return dict(plan, hold=other + [pause], downtime=downtime, review_token=token, ready=True, blockers=[],
-                overridable=[], store_pause={"claim": entry["claim"], "host": entry["app_host"], "workload": key})
+    return dict(result, hold=other + [pause],
+                store_pause={"claim": entry["claim"], "host": entry["app_host"], "workload": key})
 
 
 def store_returned(read, plan):

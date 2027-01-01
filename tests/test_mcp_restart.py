@@ -157,6 +157,32 @@ class RestartTests(M.Base):
         self.assertFalse(self.preview()["ready"])
         self.send.assert_not_called()
 
+    def test_idle_disk_needs_its_own_consent_and_recheck(self):
+        pods = self.store_on_other_host()
+        pods.clear()
+        d = POWER.DOWNTIME
+        ns, name = d.STORE.NS, d.STORE.NAME
+        self.objects[f"/api/v1/namespaces/{ns}/persistentvolumeclaims/unused"] = self.objects[
+            f"/api/v1/namespaces/{ns}/persistentvolumeclaims/{name}"]
+        self.plan["volumes"][-1].update(claim=f"{ns}/unused", detached=True)
+        self.plan["blockers"] = [POWER.POWER.single_copy_blocker(f"{ns}/unused")]
+        self.objects[d.LH + "/volumes/store"]["status"].update(state="detached", robustness="unknown", currentNodeID="")
+        self.objects[d.LH + "/replicas"]["items"][0]["status"]["currentState"] = "stopped"
+        self.assertEqual(self.preview()["idle_disk"], f"{ns}/unused")
+        args = self.args()
+        self.assertTrue(self.call("restart_host", args, self.key)["isError"])
+        args["accept_idle_disk"] = True
+        pods.append({"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"unused"}}]}})
+        self.assertTrue(self.call("restart_host", args, self.key)["isError"])
+        pods.clear()
+        self.send.assert_not_called()
+        self.assertIn("job", self.call("restart_host", args, self.key)["structuredContent"])
+        plan, force = self.send.call_args.args
+        self.assertFalse(force)
+        self.assertEqual(plan["choices"], {"Deployment/lab/app":"move"})
+        self.assertNotIn("store_pause", plan)
+        self.assertEqual(plan["downtime"]["store"]["claim"], f"{ns}/unused")
+
     def test_cannot_force_shutdown_or_hide_copy_risk(self):
         args = self.args()
         for override in ({"confirm": "h2"}, {"force": True}, {"action": "poweroff"}, {"accept_reduced_redundancy": False}):

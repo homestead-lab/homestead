@@ -309,6 +309,11 @@ temporarily allows stopped copies across the cluster. Homestead must restore
 the original rule before sending the restart. It starts the service again when
 the host returns. Follow the restart in **Jobs**.
 
+For an unused disk with just one copy, the restart review can instead offer
+to leave that disk offline. Keep its app or VM stopped until the host returns.
+Homestead verifies the disk is unused and detached before temporarily allowing
+stopped copies during the drain. The original rule must be restored before restart.
+
 ### If this host goes down
 
 **If this host goes down** in a host's actions works out, before anything

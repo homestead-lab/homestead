@@ -137,6 +137,7 @@ window.nodePowerReady = () => {
   const plan = window.__nodePowerPlan;
   if (button && plan) button.disabled = !typedConfirmMatches("pw_confirm") || !nodePowerBlockersTicked(plan)
     || (!!plan.store_pause && !$("#pw_store")?.checked)
+    || (!!plan.idle_disk && !$("#pw_idle")?.checked)
     || (plan.planned_outage ? !$("#pw_outage")?.checked : !!$("#pw_allow") && !$("#pw_allow").checked)
     || (!!plan.requires_data_ack && !$("#pw_data")?.checked);
 };
@@ -218,6 +219,8 @@ const NODE_POWER = UI.reviewFlow({
     : `Apps and VMs move or stop until <b>${esc(node)}</b> returns.`;
   const summary = [
     plan.ready ? UI.lead(lead) : "",
+    plan.idle_disk ? UI.callout("warn", "One unused disk will stay offline",
+      `${esc(plan.idle_disk)} has its only copy on ${esc(node)}. Keep its app or VM stopped until the host returns. During the drain, Longhorn temporarily allows stopped copies across the cluster. Homestead restores the original rule before restarting.`) : "",
     plan.store_pause ? UI.callout("warn", "Backups and restores will be unavailable",
       `The only copy of ${esc(plan.store_pause.claim)} is on ${esc(node)}. Homestead will pause the backup service on ${esc(plan.store_pause.host)} and restart it when ${esc(node)} returns. If the disk fails, its backups could be lost.` +
       UI.more("How this restart works", "Homestead checks for active transfers and waits for the disk to disconnect. During the drain, Longhorn temporarily allows stopped copies across the cluster. Homestead must restore the original rule before restarting the host.")) : "",
@@ -281,6 +284,7 @@ const NODE_POWER = UI.reviewFlow({
       : "Shut down anyway. The whole cluster stays offline until the host is turned on manually.", {onchange:"nodePowerReady()"}) : "",
     !outage && (plan.hold ? strandedMove : plan.stranded?.length) ? UI.ack("pw_allow", `Leave ${plan.stranded.length === 1 ? "1 app or VM" : `${plan.stranded.length} apps and VMs`} offline`, {onchange:"nodePowerReady()"}) : "",
     plan.store_pause ? UI.ack("pw_store", "Pause backup storage and allow stopped copies for this restart only", {onchange:"nodePowerReady()"}) : "",
+    plan.idle_disk ? UI.ack("pw_idle", "Keep the unused disk offline and allow stopped copies for this restart only", {onchange:"nodePowerReady()"}) : "",
     plan.requires_data_ack ? UI.ack("pw_data", "Continue despite the risk to volume copies", {onchange:"nodePowerReady()"}) : "",
     drainBlockers.length ? drainRisksAck("pw_blockers", drainBlockers, "nodePowerReady()") : "",
     UI.typedConfirm({ id: "pw_confirm", expect: node, oninput: "nodePowerReady()" }),
@@ -303,6 +307,7 @@ const NODE_POWER = UI.reviewFlow({
       const r = await api("/api/node/power", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ node, action, confirm: c, review_token: plan.review_token, force: !!plan.force, choices,
           ...(plan.store_pause ? {accept_store_pause: !!$("#pw_store")?.checked} : {}),
+          ...(plan.idle_disk ? {accept_idle_disk: !!$("#pw_idle")?.checked} : {}),
           allow_cluster_outage: !!$("#pw_outage")?.checked, allow_stranded: plan.planned_outage ? !!$("#pw_outage")?.checked : !!$("#pw_allow")?.checked, allow_data_risk: !!$("#pw_data")?.checked,
           allow_drain_blockers: drainBlockers.length ? nodePowerTickedIds() : [] }) });
       if (r.operation) window.noteOperation?.(r.operation);
@@ -333,6 +338,8 @@ window.nodePower = async (node, action) => {
   const plan = NODE_POWER.review?.plan;
   if (!plan || !plan.ready || plan.node !== node || plan.action !== action) return toast("Review the host again", "bad");
   if (!typedConfirmMatches("pw_confirm")) return;
+  if (plan.idle_disk && !$("#pw_idle")?.checked)
+    return toast("Confirm the unused disk can stay offline", "bad");
   if (plan.store_pause && !$("#pw_store")?.checked)
     return toast("Confirm the pause to backup storage", "bad");
   if (plan.planned_outage && !$("#pw_outage")?.checked)

@@ -92,6 +92,7 @@ def review(plan, read):
         if not plan["drain_blockers"]:
             blocked.append("Resolve the drain blockers in Hosts before restarting.")
     pause = plan.get("store_pause") or {}
+    idle = plan.get("idle_disk")
     moving = [i for i in plan["hold"] if i["id"] != pause.get("workload")]
     moves = sorted(i["id"] for i in moving)
     if plan["stranded"] or any("move" not in i["options"] or not i["hosts"] for i in moving):
@@ -101,7 +102,7 @@ def review(plan, read):
         blocked.append("Cannot verify the storage inventory. Review it in Hosts.")
     reduced = []
     for v in plan["volumes"]:
-        if pause and v["name"] in plan["downtime"] and v["claim"] == pause["claim"]:
+        if (pause or idle) and v["name"] in plan["downtime"] and v["claim"] == (idle or pause["claim"]):
             continue
         if (v["risk"] not in ("single-copy", "resync") or v["healthy_elsewhere"] < 1
                 or "rebuilding_pct" in v or not v["healthy_here"]
@@ -109,7 +110,7 @@ def review(plan, read):
             blocked.append(f"{v['claim']} needs a complete copy on another host and all copies healthy.")
         if v["risk"] == "single-copy":
             reduced.append(v["claim"])
-    if plan["requires_data_ack"] and not (reduced or effects or pause):
+    if plan["requires_data_ack"] and not (reduced or effects or pause or idle):
         blocked.append("Review the storage risk in Hosts.")
     if not blocked:
         try:
@@ -120,6 +121,7 @@ def review(plan, read):
             blocked.append(why)
     return {"node": plan["node"], "ready": not blocked, "blockers": blocked, "move": moves,
             **({"store_pause": pause} if pause else {}),
+            **({"idle_disk": idle} if idle else {}),
             "one_copy_remaining": sorted(reduced), "affected_volumes": len(plan["volumes"]),
             "local_effects": effects, "warnings": plan["warnings"]}
 
@@ -137,7 +139,7 @@ def preview(plan, read):
     return facts
 
 
-def validate(plan, read, supplied, accept, accept_local=False, accept_store=False):
+def validate(plan, read, supplied, accept, accept_local=False, accept_store=False, accept_idle=False):
     facts = review(plan, read)
     if not facts["ready"]:
         raise ValueError(" ".join(facts["blockers"])[:550])
@@ -153,4 +155,6 @@ def validate(plan, read, supplied, accept, accept_local=False, accept_store=Fals
         raise ValueError("Confirm temporary file removal and host device interruptions before restarting.")
     if bool(facts.get("store_pause")) != (accept_store is True):
         raise ValueError("Review and confirm the interruption to backup storage.")
+    if bool(facts.get("idle_disk")) != (accept_idle is True):
+        raise ValueError("Review and confirm that the idle disk can stay offline.")
     return facts
