@@ -54,6 +54,7 @@ LAST_EVERY = 60
 
 # kind -> why failing it after its limit lets go of nothing still in motion.
 FAILS = {
+    "image-queue": "stops the remaining apps and never repeats an accepted update",
     "addon-remove": "each step stands alone: what was removed stays removed, and the rest stays as it is",
     "cluster-cleanup": "it holds nothing once it has started",
     "deployment": "it only follows a rollout Kubernetes runs",
@@ -132,6 +133,7 @@ KEEPS_GUARDS = {
 # (module, function, seconds) for a number written in that function. A
 # comment names a wait the number does not cover.
 DEADLINES = {
+    "image-queue": ("homestead_image_queue", "ROLLOUT_WAIT"),
     "combination-move": ("homestead_combination_move", "RUN_SECONDS"),
     "volume-rename": ("homestead_volume_rename","PHASE_TIMEOUT"),
     "addon-remove": ("homestead_addon_removal", "WAIT_LIMIT"),  # each step's wait; counted while Homestead looks (GAP)

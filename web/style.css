@@ -3955,6 +3955,12 @@ html[data-motion="off"] .meter>span,html[data-motion="off"] .ui-bar i{transition
 /* Log and Dismiss belong to the job, not to what it is asking for: they sit
    at the start of the row, its own actions at the end. */
 .jobactions-side{display:flex;gap:6px;margin-right:auto}
+.job-apps{padding:0;margin:12px 0;list-style:none;counter-reset:app}
+.job-apps li{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);counter-increment:app}
+.job-apps li::before{content:counter(app);color:var(--dim);font-variant-numeric:tabular-nums}
+.job-apps li>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.job-apps small{color:var(--mut);margin-left:4px}
+.job-apps .ui-chip{flex:none}
 .dialog-master-content .jobmeter.unknown{display:none}
 .dialog-master-content .ui-more{margin-top:18px}
 @media(max-width:640px){

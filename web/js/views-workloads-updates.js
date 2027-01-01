@@ -135,6 +135,10 @@ const clusterHeaders = item => {
 };
 const rolloutKey = item => `${item?.cluster ? `${item.cluster}|` : ""}${updateKey(item.ns, item.name)}`;
 const rolloutBody = config => { const { cluster, clusterName, part, ...rest } = config; return rest; };
+// Each cluster owns its own jobs. Fleet upgrades, named releases and older
+// servers keep their existing review flows.
+const backgroundUpdates = rows => rows.length > 1 && rows.every(({config, preview}) =>
+  config.action === "update" && !config.part && !config.version && !config.cluster && preview.queue_review);
 // Homestead replacing itself: its API is away for a minute, which is not a failure.
 const restartsHomestead = item => item?.part === "self" || (!item?.part && item?.name === "homestead");
 /* Whether someone else changed the workload while this rollout was watched:
@@ -147,9 +151,8 @@ const rolloutChanged = (accepted, state) => state.uid !== accepted.uid || (state
       || JSON.stringify(state.images || {}) !== JSON.stringify(accepted.images || {})));
 window.rolloutChanged = rolloutChanged;
 
-/* Review image updates or a rollback (#909), on the shared review flow: it keeps the sequence, the busy flag
-   and the one-shot send. Sending starts the rollout queue below, which runs on its own: it is not the flow's
-   to hold, so another review can be asked for while it runs (and stops it, by replacing its dialog). */
+/* The shared review handles selection changes and one-shot submission.
+   App batches run in Jobs. The separate fleet flow still watches this dialog. */
 let IMAGE_REVIEW_OPEN = null, IMAGE_QUEUE_TOKEN = null, IMAGE_QUEUE_RUNNING = null;
 const imageUpdateLabel = count => count > 1 ? `Update ${count} apps` : "Update app";
 function imageReviewLive(input) {
@@ -215,6 +218,7 @@ const IMAGE_REVIEW = UI.reviewFlow({
     const rollback = action === "rollback";
     const blocked = rows.some(row => row.preview.capacity.blocked);
     const many = rows.length > 1;
+    const background = backgroundUpdates(rows);
     const concerns = groupedConcerns(rows);
     // One line per app: its name, and what its image moves from and to -
     // once, when every container moves between the same two images.
@@ -252,7 +256,7 @@ const IMAGE_REVIEW = UI.reviewFlow({
       more: `Homestead could not read the registry (${preview.unread}), so the cluster downloads ${config.version} by its tag. If the tag is missing, the old copy keeps running.`}]);
     const imageDetails = `${details}
         ${notes.length ? `<ul class="ui-list">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
-        <p class="ui-help">Each app is checked again before it updates. A failure stops the rest, and so does closing this dialog.</p>`;
+        <p class="ui-help">Each app is checked again before it updates. A failure stops the rest${background ? "." : ", and so does closing this dialog."}</p>`;
     const stopped = rows.every(r => r.preview.capacity.rollout?.replicas === 0);
     const permission = stopped ? (many ? "Update without starting these apps" : "Update without starting this app")
       : many ? "Allow running apps to restart" : "Allow this app to restart";
@@ -260,7 +264,8 @@ const IMAGE_REVIEW = UI.reviewFlow({
       subject: center ? null : one ? { kind: "App", name: one.config.name, where: `${one.config.clusterName ? `${one.config.clusterName} · ` : ""}${one.config.ns}`,
         change: sameChange ? oneWords[0] : null }
         : { kind: "Apps", name: rows.length > 3 ? `${rows.slice(0, 3).map(r => r.config.name).join(", ")} and ${rows.length - 3} more` : rows.map(r => r.config.name).join(", ") },
-      lead: center ? (blocked ? (many ? "Deselect blocked apps or resolve the issues and check again." : "")
+      lead: background && !blocked ? "Apps update one at a time in Jobs. You can close this page. Stopped apps stay stopped. A failure stops the queue."
+        : center ? (blocked ? (many ? "Deselect blocked apps or resolve the issues and check again." : "")
         : many ? "Apps update one at a time. Stopped apps stay stopped."
           : stopped ? "This app will stay stopped." : "The app may be briefly unavailable while it restarts.")
         : blocked ? (many ? "No updates will start. Review the affected apps or select a smaller group." : "")
@@ -335,6 +340,36 @@ const IMAGE_REVIEW = UI.reviewFlow({
       && rows.every(({config}) => selected.has(updateKey(config.ns, config.name)));
   },
   apply: async rows => {
+    if (backgroundUpdates(rows)) {
+      const button = $("#imageCapacityApply");
+      button.disabled = true;
+      button.textContent = "Starting job…";
+      const items = rows.map(({config, preview}) => ({
+        ...rolloutBody(config), queue_review: preview.queue_review, confirm_capacity: true
+      }));
+      let operation;
+      try {
+        const result = await api("/api/image-updates/queue", {method: "POST",
+          headers: {"Content-Type": "application/json", ...clusterHeaders(rows[0].config)},
+          body: JSON.stringify({items})});
+        operation = result.operation;
+        if (!operation?.id) throw new Error("Missing job");
+      } catch (error) {
+        const refused = error.status >= 400 && error.status < 500;
+        const message = refused ? error.message : "Could not confirm whether the queue started. Check Jobs before trying again.";
+        if (button === $("#imageCapacityApply")) {
+          $("#mbody").innerHTML = UI.callout("bad", refused ? "Queue not started" : "Check Jobs", esc(message))
+            + UI.actions(UI.cancel("Close") + (refused ? UI.button("Review updates", "imageUpdateCenter()") : UI.button("Open Jobs", "jobsDialog()")));
+        } else toast(message, "bad");
+        return;
+      }
+      window.noteOperation?.(operation);
+      if (button === $("#imageCapacityApply") && !$("#modal").classList.contains("hidden")) {
+        return window.openJob(operation.id);
+      }
+      toast("App updates started. Follow progress in Jobs.", "ok");
+      return;
+    }
     // Arm the reload only when this Homestead's own rollout starts, and hold
     // version notices until the whole queue has finished, including both pods
     // of a redundant Homestead. An unrelated early response cannot end it.
@@ -695,7 +730,7 @@ window.jobLogs = (ns, job) => openLogs(job, `/api/logs?ns=${encodeURIComponent(n
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   shortImage, imageVersion, imageChangeWords, imagePlacementBlocker, UNCHANGED_BY_UPDATE, updateConcerns,
-  groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, restartsHomestead, rolloutChanged,
+  groupedConcerns, clusterHeaders, rolloutKey, rolloutBody, backgroundUpdates, restartsHomestead, rolloutChanged,
   IMAGE_REVIEW_OPEN, imageUpdateLabel, imageReviewLive, IMAGE_REVIEW, reviewImageActions, IMAGE_QUEUE, PROGRESS_MISSES, REVIEW_FRESH_MS, reviewChanged, refreshAfterRollout,
   asSentence, paintRollout, batchUpdateMarkup, pullElapsed, pullDetail, pullSize, rolloutReadiness, rolloutStages, rolloutMarkup
 };

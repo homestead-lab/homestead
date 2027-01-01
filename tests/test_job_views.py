@@ -207,7 +207,9 @@ class SameViewTests(unittest.TestCase):
 
 class RegistryTests(unittest.TestCase):
     def test_every_kind_that_had_a_branch_has_a_view_of_its_own(self):
-        self.assertEqual(set(BRANCHED), set(OPS.VIEWS))
+        # The image queue was added after the reference implementation.
+        # Its per-app public fields are covered in test_image_queue.
+        self.assertEqual(set(BRANCHED) | {"image-queue"}, set(OPS.VIEWS))
 
     def test_a_kind_names_its_own_view(self):
         found = KINDS.kinds()
