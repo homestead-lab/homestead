@@ -67,6 +67,66 @@ test("host check: the reads end when the check has finished, and none start with
   assert.equal(idle.checks().length, 1, "no check running, no follow-up read");
 });
 
+test("Settings follows a security rollout through monitoring and completion without a package check", async () => {
+  const w = osCard();
+  const run = { status: "running", nodes: ["a", "b", "c"], index: 0, message: "Installing on a",
+    reviewed_security: { a: ["curl"], b: ["curl"], c: ["curl"] }, restart: "never" };
+  const answer = async (changes, pending) => {
+    w.checks().at(-1).answer({ ...osReport(false), rollout: { ...run, ...changes },
+      hosts: { a: { os: "Ubuntu", updates: pending ? [{ name:"curl", security:true }] : [], security: pending ? 1 : 0 } } });
+    await w.clock.settle();
+    return w.fields[OS_CARD].innerHTML;
+  };
+  w.ctx.osUpdatesCardPaint(); await w.clock.settle();
+  assert.match(await answer({}, true), /Installing on a/);
+  w.ctx.UI.stopPolls(); // closing Jobs must not stop the Settings page
+  await w.clock.advance(OS_EVERY);
+  assert.equal(w.checks().length, 2);
+  const monitoring = await answer({ index: 1, phase: "canary", message: "Monitoring a" }, false);
+  assert.match(monitoring, /33%[\s\S]*Monitoring a/);
+  assert.match(monitoring, /up to date/);
+  assert.doesNotMatch(monitoring, /Installing on a|Review security updates|Homestead restarts a host/);
+  await w.clock.advance(OS_EVERY);
+  assert.equal(w.checks().length, 3);
+  assert.match(await answer({ status: "succeeded", index: 3, message: "3 hosts done" }, false), /3 hosts done/);
+  await w.clock.advance(3 * OS_EVERY);
+  assert.equal(w.checks().length, 3);
+  assert.equal(w.clock.pending(), 0);
+});
+
+test("Settings keeps following a rollout when a simultaneous inventory check ends", async () => {
+  const w = await osFollowing();
+  await w.clock.advance(OS_EVERY);
+  w.checks()[1].answer({ ...osReport(false), rollout: { status:"running", nodes:["a"], message:"Updating a" } });
+  await w.clock.settle();
+  await w.clock.advance(OS_EVERY);
+  assert.equal(w.checks().length, 3);
+  w.leave();
+  assert.equal(w.checks()[2].signal.aborted, true);
+});
+
+test("a late check cannot overwrite a newer rollout or stop its refresh", async () => {
+  for (const fails of [false, true]) {
+    const w = await osFollowing();
+    await w.clock.advance(OS_EVERY);
+    const old = w.checks()[1];
+    w.ctx.osUpdatesCardPaint(); await w.clock.settle();
+    w.checks()[2].answer({ ...osReport(false), rollout: { status:"running", nodes:["a"], message:"Installing on a" } });
+    await w.clock.settle();
+    if (fails) old.fail(new Error("old check failed"));
+    else old.answer(osReport(false));
+    await w.clock.settle();
+    assert.match(w.fields[OS_CARD].innerHTML, /Installing on a/);
+    w.ctx.settingsTab = () => "hardware";
+    await w.clock.advance(OS_EVERY);
+    assert.equal(w.checks().length, 3);
+    w.ctx.settingsTab = () => "updates";
+    await w.clock.advance(OS_EVERY);
+    assert.equal(w.checks().length, 4);
+    w.leave();
+  }
+});
+
 test("host check: a hidden tab reads nothing, and reads once when shown", async () => {
   const w = await osFollowing();
   w.document.show(false);

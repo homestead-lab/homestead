@@ -248,14 +248,19 @@ function osUpdatesUnavailableHtml() {
     ? UI.callout("info", "Harvester updates its own hosts.", `The hosts' operating system is part of Harvester. ${UI.actions(UI.button("Open Cluster", "go('cluster')"))}`)
     : UI.callout("info", "Host updates are managed here only on k3s and RKE2.", "Use the platform's own tools to update this cluster's operating systems.");
 }
-/* While a check of the hosts runs, the card reads again 4 s after each
+/* While checking or updating hosts, the card reads again 4 s after each
    answer: a page poll, so nothing is read in a hidden tab, once when it is
    shown, and it stops when Settings is left. One poll whatever paints the
    card; a failed read ends it, as before, since the card then offers Try again. */
-let osUpdatesCheckPoll = null;
+let osUpdatesCheckPoll = null, osCardRead = 0;
 function osUpdatesCheckFollow(running) {
   if (!running) { osUpdatesCheckPoll?.stop(); osUpdatesCheckPoll = null; }
-  else if (!osUpdatesCheckPoll || osUpdatesCheckPoll.stopped) osUpdatesCheckPoll = UI.poll(signal => osUpdatesCardPaint(signal), 4000, { later: true, page: true });
+  else if (!osUpdatesCheckPoll || osUpdatesCheckPoll.stopped) {
+    osUpdatesCheckPoll = UI.poll(signal => {
+      if (typeof settingsTab === "function" && settingsTab() !== "updates") return;
+      return osUpdatesCardPaint(signal);
+    }, 4000, { later: true, page: true });
+  }
 }
 // Illustrate a rolling update in each selected category. No jobs, offers or approvals are created.
 function scheduleWindows(m, now) {
@@ -457,21 +462,25 @@ window.saveAutomaticUpdates = async button => {
 window.osUpdatesCardPaint = async signal => {
   const card = $("#settingsHostUpdates");
   if (!card) return false;
+  const read = ++osCardRead;
   const header = actions => `${UI.moduleHeader(`Host updates`, `Operating system packages, security updates and restarts`, `${actions}`)}`;
   try {
     const r = await api("/api/os-updates", signal ? { signal } : undefined);
     if (UI.pollCancelled(signal) || $("#settingsHostUpdates") !== card) return UI.pollCancelled(signal) || !$("#settingsHostUpdates") ? false : undefined;
-    const following = !!(r.applies && r.checking?.running);
+    if (read !== osCardRead) return;
+    const run = osUpdatesRunning(r);
+    const following = !!(r.applies && (r.checking?.running || run));
+    // Leave unrelated controls alone during long runs, including first-host monitoring.
+    const progressOnly = signal && run && !r.checking?.running;
     if (typeof componentsCard === "function") {
       STATE.data.kernelUpdates = r;
       STATE.data.kernelUpdateError = false;
-      if (STATE.data.components && $("#settingsComponents")) $("#settingsComponents").outerHTML = componentsCard(STATE.data.components, true);
+      if (!progressOnly && STATE.data.components && $("#settingsComponents")) $("#settingsComponents").outerHTML = componentsCard(STATE.data.components, true);
     }
     if (!signal) osUpdatesCheckFollow(following);
-    automaticUpdatesPaint(r);
+    if (!progressOnly) automaticUpdatesPaint(r);
     if (!r.applies) { card.innerHTML = header("") + osUpdatesUnavailableHtml(); return false; }
     const s = r.settings || {}, schedule = s.schedule || {};
-    const run = r.rollout?.status === "running" ? r.rollout : null;
     const last = run ? null : r.rollout || r.last;
     const days = OSU_DAYS.filter(([id]) => (schedule.days || []).includes(id)).map(([, label]) => label).join(", ");
     const windowText = schedule.enabled ? `${days} at ${String(schedule.hour ?? 0).padStart(2, "0")}:00 ${schedule.tz || ""}` : "Weekly window off";
@@ -501,12 +510,13 @@ window.osUpdatesCardPaint = async signal => {
         ${osUpdatesHostsHtml(r)}
         <p class="dim small">${r.automatic?.security ? "Homestead installs security fixes in the maintenance window." : manual ? "Homestead installs packages only when you start a host update."
           : (s.manage === "homestead" ? "Managed by Homestead" : "Each host controls its own automatic updates") + " · " + esc(windowText) + "."}
-          ${s.reboot === "never" ? "Homestead leaves restarts to you." : "Homestead restarts a host only if required and safety checks pass."}</p>
+          ${(run?.restart || s.reboot) === "never" ? "Homestead leaves restarts to you." : "Homestead restarts a host only if required and safety checks pass."}</p>
       </div>`);
     if (window.applyRole) applyRole();
     return following ? undefined : false;
   } catch (e) {
     if (UI.pollCancelled(signal) || $("#settingsHostUpdates") !== card) return UI.pollCancelled(signal) || !$("#settingsHostUpdates") ? false : undefined;
+    if (read !== osCardRead) return;
     automaticUpdatesPaint(null);
     osUpdatesCheckFollow(false);
     if (typeof componentsCard === "function") {
