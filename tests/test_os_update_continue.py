@@ -88,6 +88,20 @@ class ContinueTests(Runs):
         self.assertEqual(["node-b"], self.sent, "the first host is restarted, with the review's checks")
         self.assertEqual([], ROLLOUT.alert_facts(), "the stopped run's alert is gone once a new run begins")
 
+    def test_continuing_with_a_tested_kernel_waits_for_a_confirmed_list(self):
+        self.save(stopped())
+        listed = ROLLOUT.VALIDATED._when(ROLLOUT.VALIDATED.current()[0]["generated"])
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "clock", lambda: listed + 31 * 86400, create=True))
+        self.enterContext(mock.patch.object(ROLLOUT.VALIDATED, "combination_catalog", return_value={"combinations": [{}]}))
+        kernel = {"kernel": "7.0.0-49-generic", "version": "7.0.0-49.49", "source_id": "a", "target_id": "b"}
+        with mock.patch.object(ROLLOUT.KERNEL_COMBINATION, "updates", return_value={"node-c": kernel}):
+            body = {"review_token": ROLLOUT.continue_preview()["review_token"], "continues": "os-1"}
+            with self.assertRaisesRegex(ValueError, "last confirmed its tested-versions list"):
+                ROLLOUT.continue_asked(body)
+        self.assertEqual("os-1", ROLLOUT._load()["rollout"]["id"], "no new run")
+        body = {"review_token": ROLLOUT.continue_preview()["review_token"], "continues": "os-1"}
+        self.assertEqual("os-1", ROLLOUT.continue_asked(body)["rollout"]["continues"], "without a kernel it goes on")
+
     def test_a_review_that_no_longer_holds_is_refused_with_a_fresh_one(self):
         self.save(stopped())
         review = ROLLOUT.continue_preview()

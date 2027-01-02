@@ -82,6 +82,7 @@ def _installation(cfg, setup, kubevirt, count, version):
         parts.add("longhorn")
     if kubevirt:
         parts.update(("kubevirt", "cdi", "macvtap"))
+    VALIDATED.require_confirmed()
     document = VALIDATED.combination_catalog()
     default_image = not cfg.get("image_id") and (cfg.get("image_url") or UBUNTU) == UBUNTU
     for row in reversed(COMBINATIONS.rows(document)):
