@@ -206,11 +206,21 @@ def _alert_host(href):
     return (urllib.parse.parse_qs(url.query).get("node") or [""])[0] if url.path == "/nodes" else ""
 
 
+def _stopped_words(stopped, shown=6):
+    """What a host's restart stopped to wait for it, by name: "; stopped a, b and c"."""
+    names = [str(n) for n in stopped or () if n]
+    if not names:
+        return ""
+    if len(names) > shown:
+        names = names[:shown] + [f"{len(names) - shown} more"]
+    return "; stopped " + (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1])
+
+
 def _hosts(since, now, role, unread):
     out = []
     for e in HISTORY.maintenance_since(since, strict=True, now=now):     # as _alerts: unreadable is said, in one read
         node, start, end = e["node"], e["start"], e.get("end")
-        text, tone = f"{node} went into maintenance ({e['reason']})", "info"
+        text, tone = f"{node} went into maintenance ({e['reason']}{_stopped_words(e.get('stopped'))})", "info"
         if end is not None and e.get("outcome") == "returned":
             text += f", back after {max(1, round((end - start) / 60))} min"
         elif end is not None and e.get("outcome") == "limit" and e.get("declared"):

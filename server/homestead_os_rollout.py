@@ -1730,7 +1730,8 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False, secur
     restart checks would say today. Read only. Hosts in the order they would
     run. blocked says why it can't start now; restart_refusal only means that
     host would install and then wait for a person, and restart_reasons says the
-    same one reason at a time. The token follows what the person would be
+    same one reason at a time; will_stop names the apps marked to stop while
+    their host restarts that the restart would stop. The token follows what the person would be
     agreeing to, not the time anything was read; the reasons are not in it, as
     the words already are. first_host is the host that would go first (first,
     else the settings', else automatic; _first_host), and soak_s how long the
@@ -1754,7 +1755,7 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False, secur
         offer = PACKAGE_POLICY.kernel_observation(facts, offers.get(name, {}))
         facts = PACKAGE_POLICY.inventory(facts, validated=name in offers, offer=offers.get(name))
         ready = name in nodes and _ready(nodes[name])
-        refusal, may_clear, reasons, unread = "", False, [], ""
+        refusal, may_clear, reasons, unread, will_stop = "", False, [], "", []
         if security:
             # The manual security action cannot reboot, install a kernel or approve
             # downtime. A change in restart eligibility cannot invalidate this review.
@@ -1772,7 +1773,9 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False, secur
                 if restart_check is None:
                     raise ValueError("the restart checks are not available")
                 refusal, may_clear, reasons = restart_check(name, config["one_copy"], config["host_data"])
-                reasons = list(reasons)
+                # Apps marked to stop while their host restarts: said, never a reason (homestead_host_restart).
+                will_stop = [n for r in reasons if r.get("kind") == "will-stop" for n in r.get("names") or []]
+                reasons = [r for r in reasons if r.get("kind") != "will-stop"]
             except Exception as error:
                 unread = str(error)[:200]
         if name in offers and _pending_kernel(facts):
@@ -1786,7 +1789,7 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False, secur
                       "kernel_update": offer,
                       "reboot": bool(facts.get("reboot")), "reboot_for": facts.get("reboot_for") or "", "at": facts.get("at"),
                       "homestead_here": name == own, "restart_refusal": refusal, "restart_may_clear": may_clear, "restart_unread": unread,
-                      "restart_reasons": reasons,
+                      "restart_reasons": reasons, "will_stop": will_stop,
                       # All that holds it is the one-copy question a person can answer (#1696).
                       "one_copy_ask": bool(refusal) and not may_clear and bool(reasons)
                       and all(r.get("kind") == "one-copy-left" for r in reasons),
@@ -1801,7 +1804,8 @@ def preview(names, first=None, source=SAVED_FIRST, soak=None, fresh=False, secur
     # Not who answered: with two replicas, that and the order differ between requests.
     agreed = [[h["node"], sorted(u.get("name", "") for u in h["updates"]), h["security"], h["reboot"],
                h["restart_refusal"], h["restart_may_clear"], bool(h["restart_unread"]), h["busy"],
-               KERNEL_COMBINATION.reviewed_ids(h["kernel_update"])] for h in sorted(hosts, key=lambda h: h["node"])]
+               KERNEL_COMBINATION.reviewed_ids(h["kernel_update"]), *([h["will_stop"]] if h["will_stop"] else [])]
+              for h in sorted(hosts, key=lambda h: h["node"])]
     if security:
         if len(hosts) > 1 and (not own or not first_host["name"]):
             blocked = blocked or "Cannot confirm which host to update first. Check the hosts and try again."

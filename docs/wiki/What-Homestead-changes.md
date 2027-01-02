@@ -147,6 +147,7 @@ writes starts with `homestead.io/`. Among them:
 | `homestead.io/update-action`, `update-previous`, `update-sources`, `update-rollout-at`, `updates-managed` | `Deployment` | an update or a rollback, automatic ones too |
 | `homestead.io/updates-here` | `Deployment` | an admin sets Flux's or Argo CD's marks aside on an app, on **Image updates** |
 | `homestead.io/update-mode` | `Deployment` | you set the app's updates to automatic |
+| `homestead.io/host-restart` | `Deployment` | you allow the app to stop while its host restarts, under **Host restarts** on its page |
 | `homestead.io/ran-digests` | `Deployment` | update checks, about twice a day |
 | `homestead.io/schedule`, `schedule-copies` | `Deployment`, `VirtualMachine` | you give an app a power schedule; a schedule stops it |
 | `homestead.io/outage-actions` | `Deployment`, `VirtualMachine` | you set what happens when it stays down; once after an upgrade, a webhook saved before Allow a LAN address existed is given it when its address is on the LAN. A webhook address with anything after its host is kept in a `Secret` (below): the annotation holds only its scheme, host and port, and the `Secret`'s name. One still on the annotation, saved before, is moved there by the leader after its next monitoring round |

@@ -367,6 +367,16 @@ test('each app and VM may move or wait for the host, and the choice is sent', as
   assert.deepEqual(t.sent[0].body.choices, {'Deployment/lab/plex':'wait'});
 });
 
+test('an app marked to stop while its host restarts says so in its row', async () => {
+  const hold=[{id:'Deployment/home/recorder',kind:'Deployment',ns:'home',name:'recorder',here:1,hosts:[],options:['wait'],default:'wait',why:'no other host it can run on',marked:true},
+    {id:'Deployment/home/printer',kind:'Deployment',ns:'home',name:'printer',here:1,hosts:[],options:['wait'],default:'wait',why:'no other host it can run on'}];
+  const t=setup({...hostReview,hold,stranded:[]});hostFields(t);
+  await t.c.window.nodePowerReview('host1','reboot');
+  const rows=t.html().split('<tr>');
+  assert.match(rows.find(r=>r.includes('home</span>/') || r.includes('home/recorder')) || '', /stops and waits[^]*Marked to stop while its host restarts/);
+  assert.doesNotMatch(rows.find(r=>r.includes('home/printer')) || '', /Marked to stop/);
+});
+
 test('on the only host everything stops first and starts again', async () => {
   const t=setup({...hostReview,action:'poweroff',planned_outage:true,stranded:[{ns:'lab',name:'plex'}],
     hold:[{id:'Deployment/lab/plex',kind:'Deployment',ns:'lab',name:'plex',here:1,hosts:[],options:['wait'],default:'wait',why:'the only host'}]});
