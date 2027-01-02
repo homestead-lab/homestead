@@ -924,6 +924,24 @@ def _plan_volumes(annotations, volume, created):
     return [{"name": claim, "created": claim in made} for claim in used]
 
 
+class JobGoneButLeft(ValueError):
+    """The Job is deleted, and what goes with it could not all be: .items is each piece
+    as (kind, words), kind "copy_pod", "source_password" or "pre_pull". A caller with more
+    to remove after the Job goes on with it and says all of it."""
+
+    def __init__(self, message, items):
+        super().__init__(message)
+        self.items = list(items)
+
+    @property
+    def left(self):
+        return [words for _kind, words in self.items]
+
+    @property
+    def copy_pod_left(self):
+        return any(kind == "copy_pod" for kind, _words in self.items)
+
+
 def delete_import(name, ns=None, uid="", volumes=(), before_job=None):
     """Remove an import Job, cancelling the copy if it is still running. uid: only
     that Job, from a cancel run again, which must not take a new import of the name.
@@ -988,21 +1006,21 @@ def delete_import(name, ns=None, uid="", volumes=(), before_job=None):
     try:
         stopped = _stop_job_pods(name, ns=ns, pods=pods)
     except Exception:
-        left.append("its copy pod (Kubernetes removes it with the Job; if it is still running, delete the pod "
-                    f"{', '.join(p['metadata']['name'] for p in pods) or name} in Kubernetes)")
+        left.append(("copy_pod", "its copy pod (Kubernetes removes it with the Job; if it is still running, delete the pod "
+                    f"{', '.join(p['metadata']['name'] for p in pods) or name} in Kubernetes)"))
     try:
         _drop_source_copy(name, ns)
     except Exception:
-        left.append(f"the borrowed source password {name}-source in {ns} (delete that Secret in Kubernetes)")
+        left.append(("source_password", f"the borrowed source password {name}-source in {ns} (delete that Secret in Kubernetes)"))
     for pull in stopped_pulls:
         try:
             IMAGES.stop_prepull(pull)
         except Exception:
-            left.append(f"the image pre-pull {pull} (stop it from the image cache page)")
+            left.append(("pre_pull", f"the image pre-pull {pull} (stop it from the image cache page)"))
     I._bust("wl", "ov")
     if left:
-        raise ValueError(f"Import {name} was removed, but not everything with it. Still there: "
-                         + "; ".join(left) + ".")
+        raise JobGoneButLeft(f"Import {name} was removed, but not everything with it. Still there: "
+                             + "; ".join(words for _kind, words in left) + ".", left)
     return {"ok": True, "name": name, "pods_removed": stopped,
             "prepulls_removed": stopped_pulls,
             "message": f"Import {name} removed"}
@@ -1060,14 +1078,19 @@ def _stop_job_pods(job, seconds=20, ns=None, pods=None):
             if error.code != 404:
                 raise
     deadline = time.time() + max(0, seconds)
-    while removed and time.time() < deadline:
+    gone = not removed
+    while not gone and time.time() < deadline:
         try:
             left = _job_pods_listed(job, ns)
         except Exception:
             left = None          # not known: asked again until the time is up
         if left == []:
+            gone = True
             break
         time.sleep(1)
+    if not gone:
+        # Not shown gone in time: the copy may still hold the claims, so this is a pod left, as when the stop fails.
+        raise TimeoutError(f"the copy pod {', '.join(removed)} had not stopped after {seconds} s")
     return removed
 
 
