@@ -14,11 +14,15 @@ import time
 import urllib.error
 import homestead_history as HISTORY
 import homestead_read_deadline as DEADLINE
+import homestead_restart_hold as RESTART
 import homestead_shared as SHARED
 import homestead_value_masks as MASKS
 
 DATA_DIR = "/data"
 HOLD = 60
+# An alert held while its host restarts (homestead_restart_hold) gets this
+# long to clear by itself once the host is back.
+RESTART_GRACE = RESTART.RESTART_GRACE
 # Longhorn's volumes not read for this long is news of its own (#1002 follow-up).
 # The read fails when the cluster's API does not answer (the volumes are
 # custom resources the API server serves itself, #1082): a slow or restarting
@@ -148,6 +152,13 @@ def observe(results, now=None, *, cluster_revision=None):
                 return []
         watched = set(state.get("sources") or [])
         active, fresh, seen = state["active"], [], set()
+        maintenance = []
+
+        def look():
+            # The hosts Homestead is restarting: read once, and only when an alert asks.
+            if not maintenance:
+                maintenance.append(RESTART.view(HISTORY, now))
+            return maintenance[0]
         for source, facts in results.items():
             if facts is None:
                 for k, row in active.items():
@@ -156,7 +167,8 @@ def observe(results, now=None, *, cluster_revision=None):
                         row["missing"] = 0
                         row.pop("worsening_since", None)
                         row.setdefault("held_since", now)
-                        if not row["announced"]:
+                        # One held while its host restarts keeps when it started (homestead_restart_hold).
+                        if not row["announced"] and not row.get("restart_hold"):
                             row["since"] = now
                 continue
             seeding = source not in watched
@@ -176,7 +188,7 @@ def observe(results, now=None, *, cluster_revision=None):
                                 row.pop("held_since", None)
                             else:
                                 row.setdefault("held_since", now)
-                            if not row["announced"]:
+                            if not row["announced"] and not row.get("restart_hold"):
                                 row["since"] = now
                     continue
                 fact = dict(fact)
@@ -190,11 +202,13 @@ def observe(results, now=None, *, cluster_revision=None):
                     row = active[key] = {**fact, "source": source, "since": now, "announced": 0}
                 else:
                     # Retain a baseline before updating a legacy persisted row.
-                    if row.get("missing") and not row["announced"]:
+                    if row.get("missing") and not row["announced"] and not row.get("restart_hold"):
                         row["since"] = now
                     row.setdefault("notice", _snapshot({**fact, "severity": row.get("severity")})
                                    if "signals" not in row and "signals" in fact else _snapshot(row))
                     row.update(fact)
+                    if "away" not in fact:
+                        row.pop("away", None)   # this look's attribution, never an earlier one's
                 row["source"], row["missing"] = source, 0
                 row.pop("held_since", None)
                 if row["announced"]:
@@ -214,6 +228,10 @@ def observe(results, now=None, *, cluster_revision=None):
                         row["announced"], row["notice"] = entry["id"], snap
                         row.pop("worsening_since", None)
                         fresh.append(entry)
+                    continue
+                # Caused only by a host Homestead is restarting: held, not
+                # raised, until it is back and its grace has passed.
+                if not fact.get("event") and RESTART.hold(row, now, look):
                     continue
                 # The first eligible destination is actionable on installation.
                 # Other event sources may contain a backlog of old events.
@@ -345,7 +363,8 @@ def active(categories=None, user=None, now=None, admins=False):
         if row.get("event") or (categories is not None and row["category"] not in categories) \
                 or row.get("admins") and not admins:
             continue
-        result = {k: v for k, v in row.items() if k not in ("missing", "notice", "worsening_since", "held_since")}
+        result = {k: v for k, v in row.items()
+                  if k not in ("missing", "notice", "worsening_since", "held_since", "away", "restart_grace")}
         result["stale"] = now - row.get("held_since", now) >= STALE
         if result["stale"]:
             result["body"] = ("Last known, not current: Homestead has not been able to check this for over an hour. "
@@ -354,6 +373,11 @@ def active(categories=None, user=None, now=None, admins=False):
             result.update(acknowledged=_acknowledged(state, user, row), version=_version(row))
         rows.append(result)
     return rows
+
+
+def expected(admins=False):
+    """The alerts held while a host restarts, by host (homestead_restart_hold)."""
+    return RESTART.expected(row for row in _load()["active"].values() if admins or not row.get("admins"))
 
 
 # ---------------------------------------------------------------- sources
@@ -451,6 +475,11 @@ def health_facts(overview):
         signals = {i.get("metric") or "condition": i.get("value", 1) for i in issues}
         signals.update({"device:" + i["device_identity"]: 1 for i in issues if i.get("device_identity")})
         extra = {}
+        # Caused only by a host being away (homestead_restart_hold): every
+        # finding has to say so, and the same.
+        aways = [i.get("away") for i in issues]
+        if aways[0] and all(a == aways[0] for a in aways):
+            extra["away"] = aways[0]
         if kind == "Node":
             # A host in maintenance Homestead caused is not news (#535); one
             # whose maintenance overran its job's limit has waited enough.
@@ -1089,6 +1118,7 @@ ROUTES = {
     ("GET", "/api/alerts"): ("viewer", lambda request: {
         "cluster_update": cluster_update(),
         "active": [a for a in active(user=request.user, admins=is_admin(request)) if a.get("announced", 0) > 0],
+        "expected": expected(admins=is_admin(request)),
         "log": [a for a in log(limit=30, admins=is_admin(request))["alerts"] if a["category"] not in PRIVATE],
         "devices": _unknown(DEVICES[0], request.user), "agents": _unknown(AGENTS[0]),
         "health": _health()}),

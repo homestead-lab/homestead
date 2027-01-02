@@ -45,6 +45,7 @@ import homestead_privileges as PRIV
 import homestead_read_deadline as DEADLINE
 import homestead_rename as RENAME
 import homestead_restore_test as RESTORE_TEST
+import homestead_restart_hold as RESTART
 import homestead_restructure as RESTRUCTURE
 import homestead_rollout_capacity as ROLLOUT_CAPACITY
 import homestead_routes as ROUTER
@@ -572,6 +573,7 @@ def get_workloads(pods=None):
         pod_rows = []
         transition_ages = []
         fatal_waits = []
+        unplaced_rules = []     # where each pod that cannot be placed may run (homestead_restart_hold)
         fatal_reasons = ALERTS.FATAL_WAITS     # a health alert keeps these after the pod's name
         for p in mine:
             conditions = {c.get("type"): c for c in p.get("status", {}).get("conditions", []) or []}
@@ -609,6 +611,7 @@ def get_workloads(pods=None):
                 unplaced = ROLLOUTS.explain_unplaced(placed.get("message", ""), own)
                 if age_secs(p["metadata"].get("creationTimestamp")) > 60:
                     fatal_waits.append(f"{p['metadata']['name']} cannot be placed: {unplaced}")
+                    unplaced_rules.append(RESTART.placement(p.get("spec"), placed.get("message", "")))
             containers = pod_container_rows(p)
             # A pod still fetching its image says how far it has got: events
             # say Pulling, containerd says how many bytes.
@@ -673,6 +676,7 @@ def get_workloads(pods=None):
             "observed_generation": st.get("observedGeneration", 0) or 0,
             "transition_age": min(transition_ages),
             "problems": fatal_waits + progress_errors,
+            "unplaced_rules": unplaced_rules,
             "images": [c["image"] for c in pspec.get("containers", [])],
             # Its volumes, by claim, so the row can lead to them.
             "claims": sorted({(v.get("persistentVolumeClaim") or {}).get("claimName") for v in pspec.get("volumes") or []
