@@ -20,7 +20,7 @@ function workloadDetailNotice(w, update) {
   if (problem) parts.push(UI.callout(problem.tone, `${w.name} ${problem.word}`, esc(problem.line)));
   if (pull) parts.push(pullBar(pull));
   if (update?.available && !updateOwner(update)) parts.push(UI.callout("info", "An image update is ready",
-    `${esc(imageShort(w.images))} has a newer build. <button type="button" class="linkish" data-need="operator" onclick="imageUpdateReview(${ns},${name})">Review the update ›</button>`));
+    `${imageShortHtml(w.images)} has a newer build. <button type="button" class="linkish" data-need="operator" onclick="imageUpdateReview(${ns},${name})">Review the update ›</button>`));
   return parts.join("");
 }
 
@@ -39,7 +39,7 @@ function workloadAddressWords(w) {
   const ports = (w.ports || []).filter(p => p.ip);
   if (!ports.length) return `<span class="waccess">${accessPorts(w.ports)}</span>`;
   const sorted = [...ports].sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0));
-  return sorted.slice(0, 2).map(p => `<button type="button" class="linkish details-address" title="Open ${esc(svcUrl(p.ip, p.port))}" onclick="openSvc(${jsq(p.ip)},${p.port})">`
+  return sorted.slice(0, 2).map(p => `<button type="button" class="linkish details-address" title="Open ${esc(svcUrl(p.ip, p.port))}" onclick="openSvc(${jsq(p.ip)},${Number(p.port)})">`
     + `<span class="mono">${esc(p.ip)}</span> <span class="dim">port</span> <span class="mono">${esc(p.port)}</span></button>`).join("<br>")
     + (sorted.length > 2 ? `<div class="dim xs">and ${sorted.length - 2} more in Settings</div>` : "");
 }
@@ -153,7 +153,7 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS["app-status"] = key => {
       problem && ["Why", esc(problem.line), "alert"],
       // The row says it in words; the card gives the check's own result.
       problem?.detail && ["Last check", esc(problem.detail), "pulse"],
-      ["Copies ready", `${w.ready} of ${w.desired}`, "layers"],
+      ["Copies ready", `${esc(w.ready)} of ${esc(w.desired)}`, "layers"],
       a && !["off", "down", "slow"].includes(a.state) && ["Monitoring", esc(`${ANSWER_WORDS[a.state] || a.state} · ${answerDetail(a)}`), "pulse"],
       a && a.state !== "off" && ["Last 30 days", esc(answerShare(a.uptime_30d)), "check"],
       !off && w.uptime && ["Running for", esc(fmtUp(w.uptime)), "clock"],
@@ -174,7 +174,7 @@ if (typeof HOVER_CARDS === "object") HOVER_CARDS.app = key => {
     title: w.name,
     chipHtml: workloadStateChip(w),
     rows: [
-      ["Image", `<span class="mono xs">${imageShort(w.images) || "—"}</span>`, "box"],
+      ["Image", `<span class="mono xs">${imageShortHtml(w.images) || "—"}</span>`, "box"],
       ["Host", esc(workloadHost(w)), "node"],
       w.desired > 0 && w.uptime && ["Running for", esc(fmtUp(w.uptime)), "clock"],
       ["Updates", autoUpdateTag(w) || (update?.available ? UI.chip("Update ready", "warn", { size: "slim" }) : "Manual"), "update"],

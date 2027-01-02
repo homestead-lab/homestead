@@ -308,8 +308,8 @@ function syncSummary() {
 }
 function addPort(cp = "", hp = "", ex = true, protocol = "TCP") {
   const d = document.createElement("div"); d.className = "f4 port-row";
-  d.innerHTML = `<div><label>Container port</label><input class="pc" type="number" value="${cp}"></div>
-    <div><label>LAN port</label><input class="ph" type="number" value="${hp}"></div>
+  d.innerHTML = `<div><label>Container port</label><input class="pc" type="number" value="${esc(cp)}"></div>
+    <div><label>LAN port</label><input class="ph" type="number" value="${esc(hp)}"></div>
     <div><label>Protocol</label><select class="pp"><option ${protocol === "TCP" ? "selected" : ""}>TCP</option><option ${protocol === "UDP" ? "selected" : ""}>UDP</option></select></div>
     <label class="switch" style="margin:0 0 10px"><input class="pe" type="checkbox" ${ex ? "checked" : ""}>On the LAN</label>
     <button class="iconbtn row-remove" type="button" title="Remove port" onclick="this.parentElement.remove();syncSummary()">×</button>`;

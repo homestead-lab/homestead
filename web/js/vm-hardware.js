@@ -93,9 +93,9 @@ function vmHardwareFields(h, o = {}, locked = false, creating = false, split = f
         ${Object.entries(VM_PRESETS).map(([id, p]) => `<option value="${esc(id)}" title="${esc(p.about)}">${esc(p.name)}</option>`).join("")}</select>
       <span class="dim xs">Fills in the fields below. Nothing changes until the VM is reviewed and saved.</span></div>`}
     ${section("cpu", `${creating ? "" : locked ? '<div class="note small">CPU topology is set by this VM\'s instance type.</div>' : `
-      <div class="vh-3"><div class="f"><label>Sockets</label><input id="vh_sockets" type="number" min="1" max="8" value="${c.sockets}" oninput="vmHardwareChanged()"></div>
-        <div class="f"><label>Cores per socket</label><input id="vh_cores" type="number" min="1" max="128" value="${c.cores}" oninput="vmHardwareChanged()"></div>
-        <div class="f"><label>Threads per core</label><input id="vh_threads" type="number" min="1" max="8" value="${c.threads}" oninput="vmHardwareChanged()"></div></div>`}
+      <div class="vh-3"><div class="f"><label>Sockets</label><input id="vh_sockets" type="number" min="1" max="8" value="${esc(c.sockets)}" oninput="vmHardwareChanged()"></div>
+        <div class="f"><label>Cores per socket</label><input id="vh_cores" type="number" min="1" max="128" value="${esc(c.cores)}" oninput="vmHardwareChanged()"></div>
+        <div class="f"><label>Threads per core</label><input id="vh_threads" type="number" min="1" max="8" value="${esc(c.threads)}" oninput="vmHardwareChanged()"></div></div>`}
       <div class="f"><label>CPU model ${tip("host-model uses the host's CPU as a named model that KubeVirt can match on other hosts. host-passthrough uses every feature of this host's exact CPU. It is the fastest, but the VM can move while running only to hosts with identical CPUs. A named model keeps VMs movable across mixed hardware.")}</label>
         <select id="vh_model" onchange="vmHardwareChanged()">${models.map(m => vhOpt(m, m || "Cluster default", c.model)).join("")}</select></div>
       ${vhCheck("vh_dedicated", "Dedicated CPUs (pinned)", c.dedicated, "Each vCPU gets its own host CPU, like CPU affinity in Proxmox. Needs the kubelet's static CPU manager policy on the host.")}
@@ -364,7 +364,7 @@ window.vmIsoAddFolderGo = async (share, path) => {
     host.innerHTML = `<div class="iso-crumb mono">${esc(share)} / ${esc(path || "")}</div>
       <div class="iso-dirs">${path ? `<button class="btn sm" onclick="vmIsoAddFolderGo(${jsq(share)},${jsq(up)})">↑ Up</button>` : ""}
         ${r.folders.map(d => `<button class="btn sm" onclick="vmIsoAddFolderGo(${jsq(share)},${jsq(path ? `${path}/${d}` : d)})">${esc(d)}</button>`).join("") || '<span class="dim xs">No folders inside</span>'}</div>
-      <div class="dim xs">${r.isos} .iso file${r.isos === 1 ? "" : "s"} here</div>
+      <div class="dim xs">${esc(r.isos)} .iso file${r.isos === 1 ? "" : "s"} here</div>
       ${UI.actions(UI.button("Back", "modalBack()", { attrs: 'data-dialog-dismiss="true"' }) + UI.button("Use this folder", `vmIsoPickFolder(${jsArg(share)},${jsArg(path)})`, { kind: "pri" }))}`;
   } catch (e) { host.innerHTML = UI.callout("bad", "That folder could not be read.", esc(e.message)); }
 };

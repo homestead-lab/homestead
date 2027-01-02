@@ -252,7 +252,7 @@ function protectBackups(backupVolumes, tgt) {
       <td><b>${esc(b.pvc || b.name)}</b>${b.exists ? "" : ` ${UI.chip("volume deleted", "warn", { tip: "The volume was deleted. Its backups are the only remaining copy of its data." })}`}
         <div class="dim xs mono">${esc(b.name)}</div></td>
       <td class="mono">${b.count}</td>
-      <td class="small dim">${fmtWhen(b.last_backup_at)}</td>
+      <td class="small dim">${fmtWhenHtml(b.last_backup_at)}</td>
       <td class="mono">${b.size_mb ? bytesText(b.size_mb * 1024 ** 2) : "—"}</td>
       <td data-actions>${actionBar([{ label: "Backups", run: `lhBackupList(${jsq(b.name)},${jsq(b.pvc || b.name)})` }])}</td></tr>`).join("")}
   </tbody></table></div></div>`
@@ -347,9 +347,9 @@ window.lhJob = (j) => {
     </div>
     ${scheduleBuilder(j.cron)}
     <div class="f2">
-      <div class="f" id="lj_retain_f"><label>Keep</label><input type="number" id="lj_retain" value="${j.retain || 7}" min="1" max="250">
+      <div class="f" id="lj_retain_f"><label>Keep</label><input type="number" id="lj_retain" value="${esc(j.retain || 7)}" min="1" max="250">
         <div class="dim xs" style="margin-top:6px">How many to keep before the oldest is removed</div></div>
-      <div class="f"><label>Volumes at a time ${tip("How many volumes this schedule works on at the same time.")}</label><input type="number" id="lj_conc" value="${j.concurrency}" min="1" max="10"></div>
+      <div class="f"><label>Volumes at a time ${tip("How many volumes this schedule works on at the same time.")}</label><input type="number" id="lj_conc" value="${esc(j.concurrency)}" min="1" max="10"></div>
     </div>
     <div class="f"><label>Groups this schedule covers</label>
       <div id="lj_groups">${(d.groups || ["default"]).map(g => `<label class="switch" style="margin:0 0 8px">
@@ -445,7 +445,7 @@ window.lhGroup = (name = "") => {
       <input type="text" id="lg_filter" placeholder="Filter by name or namespace" oninput="lhGroupFilter()" autocomplete="off">
       <div class="lg-list" id="lg_vols">${(d.volumes || []).map(v => `<label class="lg-row" data-q="${esc(`${v.pvc} ${v.namespace} ${v.name}`.toLowerCase())}">
         <input type="checkbox" value="${esc(v.name)}" ${row.volumes.includes(v.name) ? "checked" : ""}>
-        <span class="lg-name"><b>${esc(v.pvc || v.name)}</b> <span class="dim xs">${esc(v.namespace || "no claim")} · ${v.size_gb} GiB</span></span>
+        <span class="lg-name"><b>${esc(v.pvc || v.name)}</b> <span class="dim xs">${esc(v.namespace || "no claim")} · ${esc(v.size_gb)} GiB</span></span>
         <span class="lg-tags">${v.groups.filter(g => g !== name).map(g => UI.chip(g, g === "default" ? "info" : "neutral")).join(" ")}</span></label>`).join("")
         || '<div class="dim xs">No volumes.</div>'}</div>
       <div class="row" style="gap:10px;margin-top:6px"><button class="linkish xs" onclick="lhGroupAll(true)">Tick all shown</button>
@@ -741,7 +741,7 @@ function snapshotTimeline(snaps, vol, label, manageSpace = false) {
     const status = s.error ? UI.chip("Error","bad") : pending ? UI.chip("cleanup pending","warn")
       : !s.ready ? UI.chip("Not ready","warn") : "";
     const users = [current && "live volume", ...children.filter(n=>byName.has(n)).map(n=>"#"+byName.get(n))].filter(Boolean);
-    const usedBy = users.length ? "Used by "+users.slice(0,3).join(", ")+(users.length>3 ? " +"+(users.length-3) : "")
+    const usedByHtml = users.length ? "Used by "+users.slice(0,3).map(esc).join(", ")+(users.length>3 ? " +"+(users.length-3) : "")
       : missing || s.children_known===false || !Array.isArray(s.children) ?
         "Dependencies unconfirmed" : "No direct dependents listed";
     const reason = current ? "The current volume reads from this snapshot. Cleanup may need to wait for another snapshot."
@@ -770,7 +770,7 @@ function snapshotTimeline(snaps, vol, label, manageSpace = false) {
         <div class="snapshot-heading"><span class="snapshot-number">#${i+1}</span><time datetime="${esc(s.created || "")}" data-tip="${esc(s.created || "")}">${time(s)}</time>
           <strong>${Number.isFinite(s.size_mb) ? esc(bytesText(s.size_mb*1024**2)) : "Size unknown"}</strong></div>
         <div class="snapshot-tags">${UI.chip(origin,system?"info":"neutral")}${status}
-          <span>${usedBy}</span></div>
+          <span>${usedByHtml}</span></div>
         ${s.error ? `<p class="warntext small">${esc(s.error)}</p>` : ""}
         <div class="snapshot-tools">
           <details data-snapshot-key="${esc(JSON.stringify([vol,s.uid || s.name]))}">
@@ -778,7 +778,7 @@ function snapshotTimeline(snaps, vol, label, manageSpace = false) {
             <div class="snapshot-facts">
               <div>${sourceText}</div>
               <dl><dt>Based on</dt><dd>${parent ? ref(parent) : parent===null ? "Unconfirmed" : s.parent==="" ? "No earlier snapshot listed" : "Unknown"}</dd>
-                <dt>Used by</dt><dd>${names.length ? names.join("<br>") : usedBy}</dd>
+                <dt>Used by</dt><dd>${names.length ? names.join("<br>") : usedByHtml}</dd>
                 <dt>Identifier</dt><dd class="mono">${esc(s.name)}</dd></dl>
               <div>${reason}</div>
             </div>
@@ -903,7 +903,7 @@ function backupTable(bks, vol, label) {
       <td>${UI.chip(b.state || "?", b.state === "Completed" ? "ok" : b.state === "Error" ? "bad" : "warn")}
           ${b.error ? `<div class="dim xs">${esc(b.error.slice(0, 80))}</div>` : ""}</td>
       <td class="mono">${esc(bytesText((b.size_mb || 0) * 1024 ** 2))}</td>
-      <td class="small dim">${fmtWhen(b.created)}</td>
+      <td class="small dim">${fmtWhenHtml(b.created)}</td>
       <td data-actions>${b.restorable ? "" : '<span class="dim xs">not ready</span> '}${actionBar([
         b.restorable ? { label: "Restore", icon: "rollback", run: `lhRestore(${jsq(b.name)},${jsq(label)})`, need: "admin" } : null,
         b.restorable ? { label: "Restore into app", icon: "rollback", run: `lhRestoreInto(${jsq(b.name)})`, need: "admin", tip: "Restore this backup and move the app that uses this volume onto it." } : null,
@@ -936,7 +936,7 @@ function backupDeleteReview(p, label) {
   const back = `<button data-dialog-dismiss="true" class="btn" onclick="modalBack()">Back</button>`;
   return `${UI.lead("The backup is also removed from the backup target. It cannot be restored afterwards.")}
     ${UI.facts([["Volume", `<span${p.volume && p.volume !== vol ? ` data-tip="Longhorn volume ${esc(p.volume)}"` : ""}>${esc(vol)}</span>${p.volume_exists ? "" : " · deleted"}`],
-      ["Taken", fmtWhen(p.created)], ["State", esc(p.state || "unknown")], ["Restorable backups left", esc(p.restorable_left ?? 0)]])}
+      ["Taken", fmtWhenHtml(p.created)], ["State", esc(p.state || "unknown")], ["Restorable backups left", esc(p.restorable_left ?? 0)]])}
     ${p.blockers?.length ? UI.callout("bad", "This backup cannot be deleted now", `<ul class="ui-list">${p.blockers.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`)
       : `${last || ""}${UI.typedConfirm({ id: "bd_confirm", expect: p.name, button: "bd_go" })}`}
     ${UI.actions(back + (p.blockers?.length ? ""
@@ -1000,7 +1000,7 @@ window.lhRestore = async (backup, label = "") => {
     $("#mbody").innerHTML = `${UI.lead("This creates a new volume from the backup. The backup and the original volume are not changed. The restore continues in Jobs if this dialog is closed.")}
       ${UI.facts([["Backup", `<span class="mono small">${esc(plan.backup)}</span>`],
         ["Source volume", `<span class="mono small">${esc(plan.source_volume)}</span>`],
-        ["Original capacity", `${plan.minimum_size_gb} GiB`]])}
+        ["Original capacity", `${esc(plan.minimum_size_gb)} GiB`]])}
       <div class="f2" style="margin-top:16px">
         <div class="f"><label>Namespace ${tip("The namespace the new volume is created in.")}</label>
           <select id="lr_ns" onchange="lhRestoreCheck()">${namespaces.map(ns =>
@@ -1011,7 +1011,7 @@ window.lhRestore = async (backup, label = "") => {
       </div>
       <div class="f2">
         <div class="f"><label>Capacity (GiB) ${tip("Can be larger than the backed-up volume, but not smaller.")}</label>
-          <input id="lr_size" type="number" min="${plan.minimum_size_gb}" value="${plan.minimum_size_gb}"></div>
+          <input id="lr_size" type="number" min="${esc(plan.minimum_size_gb)}" value="${esc(plan.minimum_size_gb)}"></div>
         <div class="f"><label>Access mode ${tip("RWO mounts on one node at a time. RWX is shared through Longhorn's share manager.")}</label>
           <select id="lr_mode"><option value="ReadWriteOnce">ReadWriteOnce (RWO)</option>
             <option value="ReadWriteMany">ReadWriteMany (RWX)</option></select></div>
@@ -1357,7 +1357,7 @@ window.lhRestoreInto = async (backup, storageClass = "") => {
   const managed = p.managed && p.managed.by;
   $("#mbody").innerHTML = `${UI.lead(`The backup is restored into a new volume, and ${esc(app)} is moved onto it. If the app does not start, Homestead moves it back automatically.`)}
     ${UI.facts([["App", `${esc(p.app.namespace)}/${esc(app)}`], ["Volume", `<span class="mono small">${esc(p.claim)}</span>`],
-      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", fmtWhen(p.created)]])}
+      ["Backup", `<span class="mono small">${esc(p.backup)}</span>`], ["Taken", fmtWhenHtml(p.created)]])}
     ${UI.steps([{ title: `Restore into ${p.new_claim}`, detailHtml: `${esc(app)} keeps running meanwhile` },
       { title: `Stop ${app}` }, { title: `Point ${p.mount.volume || "its volume"} at ${p.new_claim}` }, { title: `Start ${app}` },
       { title: p.check === "uptime" ? "Wait until it is ready and responds" : "Wait until it is ready and stays ready" }])}

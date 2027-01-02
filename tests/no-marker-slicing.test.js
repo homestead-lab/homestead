@@ -60,7 +60,7 @@ function files(dir) {
 // Each case is a piece of a test file and the lines handCuts() reports in it.
 const CASES = [
   // Cut by hand: the index is taken in the call, or kept in a name of any kind first.
-  ['vm.runInContext(core.slice(core.indexOf("const fmtUp"), core.indexOf("const upChip")), ctx);', [1]],
+  ['vm.runInContext(core.slice(core.indexOf("const fmtUp"), core.indexOf("const upChipHtml")), ctx);', [1]],
   ['const render = helm.slice(helm.search(/function renderHelm\\(/));', [1]],
   ['const block = src.slice(src.lastIndexOf("/* Tail"));', [1]],
   ['const block = src.substr(src.indexOf("/* Tail"), 400);', [1]],

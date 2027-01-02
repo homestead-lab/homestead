@@ -137,13 +137,13 @@ function workloadHierarchy(w, { wide = false } = {}) {
   const containerLabel = `${containerCount} container${containerCount === 1 ? "" : "s"}`;
   return `<details class="workloadtree">
     <summary title="Show ${esc(w.kind || "Deployment")} runtime objects"><span class="tree-kind">${esc(w.kind || "Deployment")}</span><span class="tree-arrow">→</span>
-      <span>${podLabel}</span><span class="tree-arrow">→</span><span>${containerLabel}</span>
+      <span>${esc(podLabel)}</span><span class="tree-arrow">→</span><span>${esc(containerLabel)}</span>
       <span class="tree-hint">show runtime objects</span></summary>
     <div class="tree-body">${pods.map(p => `<div class="tree-pod">
       <div class="tree-pod-head"><span class="tree-branch">Pod</span><b class="tree-node">${esc(p.node || "unscheduled")}</b>
         ${UI.chip(p.terminating ? "stopping" : p.ready ? "ready" : p.phase || "pending", p.terminating ? "neutral" : p.ready ? "ok" : p.phase === "Pending" ? "warn" : "bad",
           { tip: p.terminating ? "Told to stop and not gone yet. One that never started is cleared when the container is stopped or started again" : "" })}
-        ${p.restarts ? `<span class="dim xs tree-restarts">${p.restarts} restart${p.restarts === 1 ? "" : "s"}</span>` : ""}
+        ${p.restarts ? `<span class="dim xs tree-restarts">${esc(p.restarts)} restart${p.restarts === 1 ? "" : "s"}</span>` : ""}
         ${treePodName(p, wide)}</div>
       ${p.pull?.total_bytes ? `<div class="tree-pull">${pullBar(p.pull)}</div>` : ""}
       ${p.unplaced ? `<div class="tree-why unplaced" title="${esc(p.unplaced)}">Cannot be placed: ${esc(p.unplaced)}</div>` : ""}

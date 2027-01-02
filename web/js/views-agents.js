@@ -29,7 +29,7 @@ const agentStatusChip = status => UI.chip(...(AGENT_STATUS[status] || [status, "
 
 /* One value of a plan, as a person reads it. Lists of plain values are
    joined; anything nested is shown as compact text rather than guessed at. */
-function agentValue(value, key = "") {
+function agentValueHtml(value, key = "") {
   if (value === null || value === undefined || value === "") return '<span class="dim">none</span>';
   if (typeof value === "boolean") return value ? "yes" : "no";
   // A command wraps in a block of its own rather than one comma-joined line.
@@ -75,10 +75,10 @@ const AGENT_WIDE = ["argv", "effect", "limit"];
 /* The plan to review: everything in the summary except its headline. */
 function agentPlanHtml(summary) {
   const entries = Object.entries(summary || {}).filter(([key]) => key !== "action");
-  const rows = entries.filter(([key]) => !AGENT_WIDE.includes(key)).map(([key, value]) => [agentLabel(key), agentValue(value, key)]);
+  const rows = entries.filter(([key]) => !AGENT_WIDE.includes(key)).map(([key, value]) => [agentLabel(key), agentValueHtml(value, key)]);
   const wide = Object.fromEntries(entries.filter(([key]) => AGENT_WIDE.includes(key)));
   return `${rows.length ? UI.facts(rows) : ""}
-    ${wide.argv ? `<div class="agent-command-block"><div class="dim xs">Command</div>${agentValue(wide.argv, "argv")}</div>` : ""}
+    ${wide.argv ? `<div class="agent-command-block"><div class="dim xs">Command</div>${agentValueHtml(wide.argv, "argv")}</div>` : ""}
     ${["effect", "limit"].filter(key => wide[key]).map(key => `<p class="small agent-req-detail"><b>${agentLabel(key)}:</b> ${esc(String(wide[key]))}</p>`).join("")}`;
 }
 window.shellWords = shellWords;

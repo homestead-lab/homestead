@@ -501,7 +501,7 @@ function networkVipCards(current, choices) {
   return `<input id="net_lb_ip" type="hidden" value="${esc(current)}"><div class="net-address-list" role="group" aria-label="Available virtual IPs">${addresses.map(ip => {
     const used = choices.used.find(v => v.ip === ip);
     const label = choices.labels[ip] || choices.own.find(v => v.ip === ip)?.label || "";
-    return `<label class="net-address-choice"><input type="radio" name="net_address" value="${esc(ip)}" ${current === ip ? "checked" : ""} onchange="networkAddressPicked(this.value)"><span><b class="mono">${esc(ip)}</b>${label ? `<span>${esc(label)}</span>` : ""}<small>${used ? `In use · ${plural(used.services, "service")} · ports ${esc(used.listeners.map(p => `${p.port}/${p.protocol || "TCP"}`).slice(0, 6).join(", "))}` : "Not used by any app"}</small></span>${ip === choices.shared ? UI.chip("Default", "ok") : ""}</label>`;
+    return `<label class="net-address-choice"><input type="radio" name="net_address" value="${esc(ip)}" ${current === ip ? "checked" : ""} onchange="networkAddressPicked(this.value)"><span><b class="mono">${esc(ip)}</b>${label ? `<span>${esc(label)}</span>` : ""}<small>${used ? `In use · ${esc(plural(used.services, "service"))} · ports ${esc(used.listeners.map(p => `${p.port}/${p.protocol || "TCP"}`).slice(0, 6).join(", "))}` : "Not used by any app"}</small></span>${ip === choices.shared ? UI.chip("Default", "ok") : ""}</label>`;
   }).join("") || '<p class="small">No saved virtual IPs yet. Add reserved addresses in Networking → Virtual IPs.</p>'}</div>
   <details class="net-custom-address" ${typed ? "open" : ""}><summary>Use another reserved address</summary><p class="small">Use only an unused LAN address that is reserved outside DHCP. Host addresses and the cluster's own address cannot be used.</p><label for="net_custom_ip">Reserved IPv4 address</label><input id="net_custom_ip" value="${typed ? esc(current) : ""}" placeholder="e.g. 192.0.2.230" oninput="networkAddressPicked(this.value,true)" data-ipam></details>`;
 }
@@ -687,7 +687,7 @@ window.networkReview = async () => {
     if (!$("#net_editor") || JSON.stringify(networkConfig()) !== JSON.stringify(cfg)) return;
     NETWORK_REVIEW = { ...cfg, reviewed_vip: plan.vip || "" };
     $("#net_review").innerHTML = `<div class="reviewbox"><b>After applying</b><div class="netpath big"><span>${esc(plan.path.vip)}</span><i>→</i><span>${esc(cfg.workload)}</span></div>
-      <div class="dim xs">${plan.ports.map(p => `${p.port}/${p.protocol} → ${p.targetPort}`).join(" · ")}</div>${plan.warnings.map(w => `<div class="tag warn" style="margin-top:8px">${esc(w)}</div>`).join("")}</div>`;
+      <div class="dim xs">${plan.ports.map(p => esc(`${p.port}/${p.protocol} → ${p.targetPort}`)).join(" · ")}</div>${plan.warnings.map(w => `<div class="tag warn" style="margin-top:8px">${esc(w)}</div>`).join("")}</div>`;
     const actions = $("#mbody .ui-actions");
     actions.outerHTML = UI.actions(UI.button("Apply changes", "networkCreate()", {kind:"pri"}), UI.button("Cancel", "modalBack()", { attrs: 'data-dialog-dismiss="true"' }));
   } catch (error) { toast(error.message, "bad"); }

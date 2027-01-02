@@ -120,8 +120,8 @@ function imageCleanupRow(d, auto) {
   const state = auto?.error ? UI.chip("unknown", "warn", { tip: auto.error })
     : auto?.auto ? UI.chip(`on · ${auto.after_days} days`, "ok") : UI.chip("off", "neutral");
   const detail = auto?.error ? "The automatic clean-up's setting could not be read"
-    : auto?.auto ? `Images unused for ${auto.after_days} days are removed from every host, checked hourly${last
-        ? ` · last: ${last.removed ? `removed ${last.removed} (${bytesText(last.freed_mb * 1024 ** 2)})` : "nothing due"} ${esc(fmtAgo(Date.now() / 1000 - last.at))}` : ""}`
+    : auto?.auto ? `Images unused for ${esc(auto.after_days)} days are removed from every host, checked hourly${last
+        ? ` · last: ${last.removed ? `removed ${esc(last.removed)} (${bytesText(last.freed_mb * 1024 ** 2)})` : "nothing due"} ${esc(fmtAgo(Date.now() / 1000 - last.at))}` : ""}`
     : "Unused images stay until they are cleaned up, or until a host's image disk is 85% full";
   return `<div class="card flat" style="margin-bottom:14px">
     ${serviceRow(`${unused.length} unused image${unused.length === 1 ? "" : "s"}${unused.length ? ` · ${bytesText(size * 1024 ** 2)} across hosts` : ""}`, "",

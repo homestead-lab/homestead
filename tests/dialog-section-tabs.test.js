@@ -8,7 +8,7 @@ function load(file, answer) {
   const ctx={console, URLSearchParams, Map, Date, Promise, encodeURIComponent,
     document:{addEventListener(){}},STATE:{data:{}},$:key=>key==="#mbody" ? body : null,$$:()=>[],
     esc:v=>String(v).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll('"',"&quot;"),
-    toast(){},refresh(){},modal(){},icon:()=>"",tip:()=>"",fmtWhen:v=>String(v),fmtAgo:v=>String(v),
+    toast(){},refresh(){},modal(){},icon:()=>"",tip:()=>"",fmtWhenHtml:v=>String(v),fmtAgo:v=>String(v),
     appAvatar:()=>"",loadAppIcons(){},
     api:async path=>answer(path)};
   ctx.window=ctx;vm.createContext(ctx);require("./helpers/load-ui")(ctx);

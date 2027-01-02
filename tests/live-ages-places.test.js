@@ -25,13 +25,13 @@ const host = { name: "host-2", status: "Ready", schedulable: true, roles: ["work
 
 test("the temperature line's probe age counts on, and the sensor's name stays escaped", () => {
   const c = context(), readAt = Date.now() - 100_000;
-  const extra = c.nodeTemp({ ...host, temps: { cpu_c: 30, max_c: 40, max_source: "<img src=x onerror=1>", disks: [] },
-    probe: { state: "stale", age_s: 30, readAt } }).extra;
-  assert.match(extra, /data-live-age="probe"/);
-  assert.ok(extra.includes(`data-read-at="${readAt}"`));
-  assert.match(extra, /last reading 2 min ago/);               // 30 s when read, 100 s held since
-  assert.match(extra, /max 40°C, &lt;img src=x onerror=1&gt;/);
-  assert.doesNotMatch(extra, /<img/);
+  const extraHtml = c.nodeTemp({ ...host, temps: { cpu_c: 30, max_c: 40, max_source: "<img src=x onerror=1>", disks: [] },
+    probe: { state: "stale", age_s: 30, readAt } }).extraHtml;
+  assert.match(extraHtml, /data-live-age="probe"/);
+  assert.ok(extraHtml.includes(`data-read-at="${readAt}"`));
+  assert.match(extraHtml, /last reading 2 min ago/);               // 30 s when read, 100 s held since
+  assert.match(extraHtml, /max 40°C, &lt;img src=x onerror=1&gt;/);
+  assert.doesNotMatch(extraHtml, /<img/);
 });
 
 test("every page that writes the temperature line takes it as markup: sensor names stay escaped, the age is live", () => {

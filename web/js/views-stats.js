@@ -266,7 +266,7 @@ async function historyLoad(host, range, request, abort) {
       ${historyStat("Your pods", h.pods, "", undefined, h.t, range)}</div>
       <div class="hist-nodes">${h.nodes.map(n => `<div class="hist-node"><b>${esc(n.name)}</b>
         ${UI.chip(`${n.availability.toFixed(n.availability >= 99.95 ? 0 : 2)}% up`, n.availability >= 99.9 ? "ok" : n.availability >= 99 ? "warn" : "bad", { size: "slim", tip: "Share of samples in which the host was ready" })}
-        <span class="dim xs">cpu ${n.cpu}% · ram ${n.mem}%</span></div>`).join("")}</div>
+        <span class="dim xs">cpu ${esc(n.cpu)}% · ram ${esc(n.mem)}%</span></div>`).join("")}</div>
       ${h.vol_bad.some(v => v > 0) ? `<div class="note" style="margin-top:8px">Volumes were degraded or faulted for part of this period (peak ${Math.max(...h.vol_bad)}).</div>` : ""}` : ""}`;
   const next = document.createElement("section");
   next.innerHTML = STATE.data.historyHtml;

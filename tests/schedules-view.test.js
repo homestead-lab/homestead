@@ -20,7 +20,7 @@ function setup(jobs = []) {
   vm.createContext(ctx);
   require("./helpers/load-ui")(ctx);
   ctx.jsArg = s => JSON.stringify(String(s ?? "")); ctx.jsq = s => ctx.esc(ctx.jsArg(s));
-  vm.runInContext(between(core, "const fmtUp", "const upChip"), ctx);
+  vm.runInContext(between(core, "const fmtUp", "const upChipHtml"), ctx);
   vm.runInContext(fs.readFileSync("web/js/cron.js", "utf8"), ctx);
   // The shared filter (#919): schedule-week.js and the Timeline's bar, loaded as the page loads them.
   vm.runInContext(fs.readFileSync("web/js/schedule-week.js", "utf8"), ctx);
