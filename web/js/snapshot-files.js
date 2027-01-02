@@ -23,7 +23,7 @@ window.snapshotFilesStart = async () => {
   snapshotFilesReview = null;
   const sequence = ++snapshotFilesSequence;
   const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
-  snapshotFilesSession = {namespace:plan.namespace, session:'homestead-snapshot-files-' + id, source:plan};
+  snapshotFilesSession = {namespace:plan.namespace, session:'homestead-snapshot-files-' + id, source:plan, send:window.fleetAction?.() || api};
   const session = snapshotFilesSession;
   modal('Preparing snapshot browser', '<div id="snapshotFilesProgress"></div>' + UI.actions(UI.button('Close and clean up', 'snapshotFilesClose()')), true, 'snapshot-files');
   snapshotFilesPaint({state:'preparing', stage:'import', source:plan, message:'Requesting a temporary snapshot browser. The live volume stays online.'});
@@ -76,7 +76,9 @@ async function snapshotFilesPoll(signal) {
 async function snapshotFilesRelease(session) {
   if (!session) return;
   try {
-    await api('/api/snapshot-files/close', {method:'POST', headers:{'Content-Type':'application/json'},
+    // On the cluster it was made on, also when the page was left before it was ready.
+    const fleetSend = session.send || api;
+    await fleetSend('/api/snapshot-files/close', {method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({namespace:session.namespace, session:session.session})});
   } catch (error) { toast('The cleanup was postponed. The temporary volume expires automatically. ' + error.message, 'warn'); }
 }

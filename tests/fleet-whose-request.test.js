@@ -76,8 +76,8 @@ const TWO = {
 const hostPage = () => {
   const t = linkedWorld("nodes", { home: { ...TWO.home }, branch: { ...TWO.branch } }, { ids: ["nodeDisks", "nodeUptime", "tg_text", "tg_save"] });
   t.clickRow();
-  t.location.href = "https://homestead.example.com/hosts?node=node-a";
-  t.location.search = "?node=node-a";
+  t.location.href = "https://homestead.example.com/nodes?node=node-a&cluster=branch";
+  t.location.search = "?node=node-a&cluster=branch";
   return t;
 };
 const only = (t, bare) => assert.deepEqual([...new Set(t.where(bare))], ["branch"], bare);
@@ -158,7 +158,8 @@ test("the bell and the job tray act here on a linked host's page, and the page k
     assert.equal(t.run("fleetHeld()"), "branch", "the page's own buttons act on its cluster");
     // What leads from there to a page is this cluster's page.
     t.click(on(place));
-    t.run("fleetAsideEnds()");
+    t.run("fleetLetGo()");
+    t.location.search = "";
     t.click(on(".main"));
     assert.equal(t.run("fleetHeld()"), "");
   }
@@ -315,6 +316,8 @@ const MARKED = [
   "/api/uptime", "/api/image-updates", "/api/gitops", "/api/storage/leftovers", "/api/nodes/restart-ready", "/api/nodes/uptime",
   // What runs behind every page, and what is kept for the whole app.
   "/api/alerts", "/api/operations", "/api/operations/log", "/api/operations/dismiss", "/api/timeline/seen", "/api/platform", "/api/settings", "/api/image-updates/scan-progress", "/api/appstore",
+  // An action of several requests, started on this cluster (fleetAction).
+  "fleet.js: path",
 ];
 test("only what a page, or a check behind it, reads for itself carries the mark", () => {
   const marked = new Set();

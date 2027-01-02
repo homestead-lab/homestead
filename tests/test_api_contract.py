@@ -44,9 +44,10 @@ DEMO = sorted(path for path in WEB.glob("demo*.js") if re.fullmatch(r"demo(-[a-z
 # Functions that hand a path on to api(): (where the path is, the method or
 # where the options are, how the path is written into the one api() gets).
 # api() and mustRead() are global; the others belong to the file they are
-# declared in.
+# declared in. fleetSend() is api() for the cluster an action was started on;
+# each action declares its own (fleetAction in fleet.js).
 Wrapper = namedtuple("Wrapper", "path method template", defaults=("{}",))
-GLOBAL_WRAPPERS = {"api": Wrapper(0, 1), "mustRead": Wrapper(0, 2)}
+GLOBAL_WRAPPERS = {"api": Wrapper(0, 1), "mustRead": Wrapper(0, 2), "fleetSend": Wrapper(0, 1)}
 WRAPPERS = {
     "app.js": {"cached": Wrapper(1, "GET")},
     "core-privileges.js": {"post": Wrapper(0, "POST")},

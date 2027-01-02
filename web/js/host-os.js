@@ -53,10 +53,12 @@ window.hostOsBootValidated = async (node, kernel, mode) => {
     : "A signed upgrade test covers the change from the running kernel to this installed kernel.";
   if (!(await ask(`Select ${kernel} for ${node}’s next boot? ${evidence} The restart review opens next.`,
     { title: "Select kernel for next boot", ok: `Select ${kernel}` }))) return;
+  const fleetSend = window.fleetAction?.() || api;
   try {
-    const r = await api("/api/node/kernel/boot-validated", { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await fleetSend("/api/node/kernel/boot-validated", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({node, kernel, mode}) });
     toast(r.detail, "ok");
+    if (fleetSend.left?.()) return toast("The page was changed, so the restart review was not opened", "warn");
     window.nodePowerReview(node, "reboot");
   } catch (e) { toast(e.message, "bad"); }
 };

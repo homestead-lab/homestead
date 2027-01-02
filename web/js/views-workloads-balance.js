@@ -168,16 +168,16 @@ window.balanceStart = async () => {
   if (containers.length && !$("#balanceRestart")?.checked) return toast("Tick Restart them now to confirm the container restarts", "bad");
   const button = $("#balanceGo");
   if (button) { button.disabled = true; button.textContent = "Starting…"; }
-  const started = [];
+  const started = [], fleetSend = window.fleetAction?.() || api;
   try {
     if (containers.length) {
-      await api("/api/workloads/rebalance", { method: "POST", headers: { "Content-Type": "application/json" },
+      await fleetSend("/api/workloads/rebalance", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ exclude: [...BALANCE.containers.exclude], review_token: BALANCE.containers.plan.review_token,
           moves: BALANCE.containers.plan.moves, restart: true }) });
       started.push(`${containers.length} container${containers.length === 1 ? "" : "s"}`);
     }
     if (volumes.length) {
-      await api("/api/longhorn/rebalance", { method: "POST", headers: { "Content-Type": "application/json" },
+      await fleetSend("/api/longhorn/rebalance", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ exclude: [...BALANCE.volumes.exclude], review_token: BALANCE.volumes.plan.review_token,
           moves: BALANCE.volumes.plan.moves }) });
       started.push(`${volumes.length} volume cop${volumes.length === 1 ? "y" : "ies"}`);
