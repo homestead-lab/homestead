@@ -77,7 +77,7 @@ class SmartHelperBase(unittest.TestCase):
         self.smart = load_helper()
         self.smart.device_type = lambda name: "sat"
         self.smart.disks = lambda: list(self.DRIVES)
-        self.smart.signature_ok = lambda *_: True
+        self.smart.refusal = lambda *_: ""
         # The test paths are not real device nodes; each stands for one drive.
         self.real_identity, self.smart.identity = self.smart.identity, lambda path: (path,)
         self.clock = Clock()

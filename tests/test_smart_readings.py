@@ -220,7 +220,8 @@ class ProbeLoopTests(Base):
         request = next(r for r in self.helper.requests if ":9100/" in getattr(r, "full_url", r))
         headers = dict(request.header_items())
         stamp = headers["X-homestead-time"]
-        expected = hmac.new(KEY, stamp.encode() + b".GET /", hashlib.sha256).hexdigest()
+        expected = hmac.new(KEY, f"homestead.smart.v2\0{stamp}\0node-1\0{headers['X-homestead-once']}\0GET /".encode(),
+                            hashlib.sha256).hexdigest()
         self.assertEqual(expected, headers["X-homestead-signature"])
 
 
@@ -232,7 +233,8 @@ class SignedReadTests(Base):
         request = opened.call_args[0][0]
         headers = dict(request.header_items())
         stamp = headers["X-homestead-time"]
-        expected = hmac.new(KEY, stamp.encode() + b".GET /?disk=sda", hashlib.sha256).hexdigest()
+        expected = hmac.new(KEY, f"homestead.smart.v2\0{stamp}\0node-1\0{headers['X-homestead-once']}\0GET /?disk=sda".encode(),
+                            hashlib.sha256).hexdigest()
         self.assertEqual(expected, headers["X-homestead-signature"])
         self.assertEqual("GET", request.get_method())
 

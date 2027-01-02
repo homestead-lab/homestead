@@ -112,6 +112,9 @@ spec:
             - name: auth
               mountPath: "/auth"
               readOnly: true
+            - name: no-token
+              mountPath: "/var/run/secrets/kubernetes.io/serviceaccount"
+              readOnly: true
       volumes:
         - name: code
           configMap:
@@ -132,6 +135,10 @@ spec:
           hostPath:
             path: "/var/lib/homestead-nodeprobe"
             type: DirectoryOrCreate
+        - name: no-token
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Ki
         - name: auth
           secret:
             secretName: homestead-smart-key

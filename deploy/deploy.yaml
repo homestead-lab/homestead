@@ -13,6 +13,10 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: homestead
+# In effect this is cluster-admin. The Resources rule near the end gives every
+# kind in every namespace, Secrets and consoles (pods/exec) included, so the
+# rules above it add nothing to it: they say what each feature uses, and why.
+# What a person may do is decided by Homestead, by their role.
 rules:
   - apiGroups: [""]
     resources: [namespaces, events]
@@ -23,7 +27,7 @@ rules:
     resources: [namespaces]
     verbs: [create, delete]
   # Volume deletion explicitly flips the bound PV between Retain and Delete
-  # after an impact preview; no broader PV mutation is used.
+  # after an impact preview: that is the patch here.
   - apiGroups: [""]
     resources: [persistentvolumes]
     verbs: [get, list, watch, patch]
@@ -238,7 +242,7 @@ rules:
     resources: [blockdevices]
     verbs: [get, list, watch, patch]
   # Cluster health reads certificate request state only; certificate/key bodies
-  # are never returned to the UI and Homestead cannot approve CSRs.
+  # are never returned to the UI and nothing in Homestead approves a CSR.
   # Helm: releases are read from Helm's own Secrets (secrets are listed
   # above); charts are installed as HelmChart objects for RKE2's Helm controller.
   - apiGroups: ["helm.cattle.io"]
@@ -281,6 +285,7 @@ rules:
   # it - read by anyone signed in, and edited, created or deleted there by an
   # admin. This is what a Headlamp user expects, and it makes plain what the
   # escalate rule below already allows: Homestead can change the cluster.
+  # "*" is every subresource too, such as pods/exec, in every namespace.
   - apiGroups: ["*"]
     resources: ["*"]
     verbs: [get, list, watch, create, update, patch, delete]
@@ -303,7 +308,8 @@ rules:
   # features need, and nobody re-applies this file for them. escalate is what
   # lets a role be given rules its holder lacks, so this is in effect
   # cluster-admin - as starting privileged pods (the node probe, image
-  # cleanup, node power) already is. It reaches Homestead's own role only.
+  # cleanup, node power) already is. The name limits this rule to Homestead's
+  # own role; it does not limit the account.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: [clusterroles]
     resourceNames: [homestead]
@@ -326,8 +332,9 @@ subjects:
     name: homestead
     namespace: lab
 ---
-# Interactive exec is deliberately namespace-scoped. The ClusterRole above does
-# not grant pods/exec anywhere else, and the backend also enforces this boundary.
+# Consoles in the apps' namespace, named on their own. The ClusterRole above
+# already gives pods/exec in every namespace, so this Role is not a limit:
+# Homestead's backend decides which pods a person may open a console in.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -387,10 +394,18 @@ subjects:
 ---
 # The node probe's own account (homestead_probe.py). Its watchdog stops and
 # starts Homestead when Homestead's data volume is stuck attached after a
-# restart (probe/homestead_watchdog.py): it reads and scales Homestead's
-# Deployment, and reads and removes pods in this namespace. Kubernetes cannot
-# limit removing pods to Homestead's own, so the watchdog checks each pod's
-# owner. Homestead itself never creates or changes these.
+# restart (probe/homestead_watchdog.py): it reads Homestead's Deployment and
+# changes its number of copies, nothing else about it, and reads and removes
+# pods in this namespace. Kubernetes cannot limit removing pods to Homestead's
+# own, so the watchdog checks each pod's owner. Homestead itself never creates
+# or changes these. The watchdog of an earlier release needs more than this Role
+# gives, so this Role comes with or after the updated node probe, and going back
+# to an earlier release takes that release's Role too. With Helm the chart brings
+# both: go back with helm upgrade to the earlier chart version, which keeps the
+# data volume in use, or with helm rollback, but not to a revision from before
+# Homestead's data was moved. With the manifests, apply deploy/rbac.yaml by
+# itself, with its namespaces changed to the install's: after an update, and the
+# earlier release's before going back. Never apply that file to a Helm install.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -406,7 +421,11 @@ rules:
   - apiGroups: ["apps"]
     resources: [deployments]
     resourceNames: [homestead]
-    verbs: [get, patch]
+    verbs: [get]
+  - apiGroups: ["apps"]
+    resources: [deployments/scale]
+    resourceNames: [homestead]
+    verbs: [patch]
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, delete]

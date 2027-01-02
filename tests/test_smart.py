@@ -46,9 +46,9 @@ class SmartTests(unittest.TestCase):
             return _Response({"ok": True})
         with mock.patch.object(smart.urllib.request, "urlopen", open_request):
             smart._request("node-1", body={"node": "node-1", "disk": "sda", "test": "short"})
-        stamp = captured["headers"]["X-homestead-time"]
-        expected = hmac.new(b"test-signing-key", stamp.encode() + b"." + captured["body"],
-                            hashlib.sha256).hexdigest()
+        stamp, once = captured["headers"]["X-homestead-time"], captured["headers"]["X-homestead-once"]
+        expected = hmac.new(b"test-signing-key", b"homestead.smart.v2\0" + f"{stamp}\0node-1\0{once}\0".encode()
+                            + captured["body"], hashlib.sha256).hexdigest()
         self.assertEqual(expected, captured["headers"]["X-homestead-signature"])
         self.assertLess(abs(time.time() - int(stamp)), 3)
 

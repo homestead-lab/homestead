@@ -591,6 +591,7 @@ class LeaderLoopTests(unittest.TestCase):
         finished = mock.Mock(return_value="")
         with mock.patch.object(STORAGE, "time", clock), \
                 mock.patch.object(STORAGE.LEADER, "is_leader", return_value=True), \
+                mock.patch.object(STORAGE.PROBE_ACCESS, "ensure", return_value=""), \
                 mock.patch.object(STORAGE.HOST_LIMITS, "tick", side_effect=RuntimeError("no hosts")), \
                 mock.patch.object(STORAGE.FLEET, "finish_key_change", finished, create=True), \
                 mock.patch.object(STORAGE, "beat", mock.Mock(), create=True), \

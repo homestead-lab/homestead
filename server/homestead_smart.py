@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import threading
 import time
 import urllib.error
@@ -59,16 +60,48 @@ def _probe(node):
     return pod["status"]["podIP"]
 
 
-def signed(message):
-    """The helper's signature headers for one request. A read signs "GET " and
-    its path, a change signs its body, so neither stands in for the other."""
-    stamp = str(int(time.time()))
+PURPOSE = b"homestead.smart.v2\x00"     # as in probe/smart.py
+
+
+def _signature(message):
     key = signing_key()
     if isinstance(key, str):
         key = key.encode()
-    return {"X-Homestead-Time": stamp,
-            "X-Homestead-Signature": hmac.new(key, stamp.encode() + b"." + message,
-                                              hashlib.sha256).hexdigest()}
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def signed(message, node):
+    """The helper's signature headers for one request: good once, on this host,
+    for 30 seconds. A read signs "GET " and its path, a change signs its body,
+    so neither stands in for the other."""
+    stamp, once = str(int(time.time())), secrets.token_hex(24)
+    return {"X-Homestead-Time": stamp, "X-Homestead-Once": once,
+            "X-Homestead-Signature": _signature(PURPOSE + "\x00".join((stamp, node, once, "")).encode() + message)}
+
+
+def _signed_before(message):
+    """The headers a helper from before the one-time value knows. For one release:
+    take it out, with the second try in ask(), once 2.11.0 is out. Then the last
+    part of refusal() in probe/smart.py goes too."""
+    stamp = str(int(time.time()))
+    return {"X-Homestead-Time": stamp, "X-Homestead-Signature": _signature(stamp.encode() + b"." + message)}
+
+
+def ask(node, message, send):
+    """send(headers)'s answer, with this request signed for the node's helper.
+
+    Homestead updates the helpers right after its own update, so for a while a
+    host may still run the earlier one. It refuses a form it does not know, and
+    its answer does not name the form it does (X-Homestead-Signing), as every
+    later helper's does: then, and only then, the request is sent once more as
+    it was before. A refusal comes before the helper does anything."""
+    try:
+        return send(signed(message, node))
+    except urllib.error.HTTPError as error:
+        if error.code != 403 or (error.headers or {}).get("X-Homestead-Signing"):
+            raise
+        error.close()
+    return send(_signed_before(message))
 
 
 def _request(node, disk=None, body=None):
@@ -79,13 +112,15 @@ def _request(node, disk=None, body=None):
     headers = {"Accept": "application/json"}
     if raw is not None:
         headers["Content-Type"] = "application/json"
-    headers.update(signed(raw if raw is not None else b"GET " + path.encode()))
-    request = urllib.request.Request(url, data=raw,
-                                     method="POST" if raw is not None else "GET",
-                                     headers=headers)
-    try:
+
+    def send(signature):
+        request = urllib.request.Request(url, data=raw,
+                                         method="POST" if raw is not None else "GET",
+                                         headers={**headers, **signature})
         with urllib.request.urlopen(request, timeout=45 if raw is not None else 20) as response:
             return json.loads(response.read().decode())
+    try:
+        return ask(node, raw if raw is not None else b"GET " + path.encode(), send)
     except urllib.error.HTTPError as error:
         try:
             detail = json.loads(error.read().decode()).get("error")
