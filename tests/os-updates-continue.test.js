@@ -55,8 +55,10 @@ test("Jobs and OS updates expose the current timer to admins and require confirm
   const job = {id:"job", kind:"os-rollout", status:"running", title:"OS update", os_monitoring:monitor};
   const status = () => c.osUpdatesStatusHtml({rollout:{...job, nodes:stoppedRun.nodes}});
   assert.match(c.operationCard(job), /Monitoring until Friday 09:00[\s\S]*Skip remaining wait/);
+  // A running OS update offers no Cancel in the job list; the wait can still be skipped there.
+  assert.match(c.operationCard({...job, cancellable:false}), /Skip remaining wait/);
   assert.match(status(), /Skip remaining wait/);
-  for (const patch of [{status:"cancelled"}, {kind:"host-os"}, {cancellable:false}, {os_monitoring:null},
+  for (const patch of [{status:"cancelled"}, {kind:"host-os"}, {os_monitoring:null},
     {os_monitoring:{...monitor,until:1}}]) assert.doesNotMatch(c.operationCard({...job,...patch}), /Skip remaining wait/);
   c.can = role => role !== "admin";
   assert.doesNotMatch(c.operationCard(job) + status(), /Skip remaining wait/);
