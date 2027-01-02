@@ -485,8 +485,13 @@ def delete_service(namespace, name, force=False):
 
 
 def workload_service_names(namespace, workload):
-    """Names of the Services that select a workload's pods, for deletion."""
+    """Names of the Services that select a workload's pods, for deletion. Every caller
+    deletes, so a read that failed raises and nothing is deleted on a guess; a workload
+    that is already gone (404) has none."""
     try:
         return [row["metadata"]["name"] for row in workload_services(namespace, workload)]
-    except Exception:
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        error.close()
         return []

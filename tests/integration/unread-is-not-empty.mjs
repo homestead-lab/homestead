@@ -134,7 +134,7 @@ try {
     await page.evaluate(failing, "/api/imports/cleanup-plan");
     await page.evaluate(() => importRemove("media-server", "succeeded"));
     await settled(page);
-    assert.match(await body(), /Homestead could not check what this import created[\s\S]*timed out/);
+    assert.match(await body(), /Homestead could not read what this import created[\s\S]*timed out[\s\S]*Try again/);
     assert.equal(await page.locator("#imr_workload, .imr-volume").count(), 0);
     await close();
 

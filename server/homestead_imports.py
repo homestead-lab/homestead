@@ -658,38 +658,100 @@ def _delete_import(request):
                          "without creating it, so it will not delete it")
     if b.get("remove_workload") and plan["workload"]:
         guard_managed_smb(plan["namespace"], plan["workload"])
-    result = CONTAINER_IMPORT.delete_import(b.get("name"), b.get("namespace"))
+    # The Services of the app are read before the Job or anything else is deleted.
+    wants_workload = bool(b.get("remove_workload") and plan["workload"])
+    ns, name = plan["namespace"], plan["workload"]
+    services = set(workload_service_names(ns, name)) | {name} if wants_workload else set()
+    removed, done, left = [], [], []
+    state = {"pods_gone": True}
+
+    def drop(path, label):
+        """Delete it; 404 is already gone, any other answer leaves it, named."""
+        try:
+            ksend("DELETE", path)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                left.append(label)
+                return False
+        except Exception:      # a timeout, a refused connection
+            left.append(label)
+            return False
+        return True
+
+    def remove_what_it_made():
+        """Each address, then the app, then the volumes: every one tried, and the Job
+        deleted only when none is left, since the Job's record is what lets the
+        next try find them. The app waits for its addresses: without it they
+        could not be found again."""
+        for service in sorted(services):
+            if drop(f"/api/v1/namespaces/{ns}/services/{service}", f"address {service}"):
+                done.append(f"address {service}")
+        if wants_workload:
+            if left:
+                left.append(f"workload {name}, not tried while an address is left")
+            elif drop(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}", f"workload {name}"):
+                removed.append(f"workload {name}")
+                # Its pod holds the same claims the caller may be deleting
+                # next, so wait for it to go rather than leaving them
+                # Terminating behind the pvc-protection finaliser.
+                state["pods_gone"] = CONTAINER_IMPORT.wait_for_pods_gone(ns, f"app={name}")
+            homestead_routes.forget("wl", "ov", "network")
+        if left and wanted:
+            left.extend(f"volume {claim}, not tried" for claim in wanted)
+        else:
+            for claim in wanted:
+                if drop(f"/api/v1/namespaces/{ns}/persistentvolumeclaims/{claim}", f"volume {claim}"):
+                    removed.append(f"volume {claim}")
+                homestead_routes.forget("vol", "stor")
+        if left:
+            raise ValueError("Not everything was removed, so the import was kept and can be removed again. "
+                             "Removed this time: " + (", ".join(done + removed) or "nothing")
+                             + ". Still there: " + ", ".join(left) + ".")
+
+    state["hook_done"] = False
+
+    def hooked():
+        remove_what_it_made()
+        state["hook_done"] = True
+    try:
+        result = CONTAINER_IMPORT.delete_import(b.get("name"), b.get("namespace"), before_job=hooked)
+    except Exception as error:
+        if not state["hook_done"]:
+            raise
+        # Everything it made is gone. Whether the Job still is decides what to say.
+        homestead_routes.forget("wl", "ov", "network", "vol", "stor")
+        try:
+            job_there = kget(f"/apis/batch/v1/namespaces/{ns}/jobs/{b.get('name')}") is not None
+        except urllib.error.HTTPError as gone:
+            job_there = False if gone.code == 404 else None
+        except Exception:
+            job_there = None
+        made = "Removed this time: " + (", ".join(done + removed) or "nothing") + ". "
+        if job_there is False:
+            if isinstance(error, ValueError):
+                raise ValueError(made + str(error)) from error     # names what is left, and what to do
+            raise ValueError(made + "The copy job is gone, but a step after it failed: "
+                             + str(error)[:160]) from error
+        if job_there is None:
+            raise ValueError("The import's copy job may still be there: Homestead could not check. " + made
+                             + "Remove the import again to finish.") from error
+        raise ValueError("The import's copy job could not be deleted. " + made
+                         + "Still there: the copy job. Remove the import again to finish.") from error
     if result.get("journalled"):
         return {**result, "removed": [], "releasing": []}
-    removed = []
-    if b.get("remove_workload") and plan["workload"]:
-        ns, name = plan["namespace"], plan["workload"]
-        services = set(workload_service_names(ns, name)) | {name}
-        ksend("DELETE", f"/apis/apps/v1/namespaces/{ns}/deployments/{name}")
-        for service in sorted(services):
-            try:
-                ksend("DELETE", f"/api/v1/namespaces/{ns}/services/{service}")
-            except urllib.error.HTTPError:
-                pass
-        removed.append(f"workload {name}")
-        # Its pod holds the same claims the caller may be deleting
-        # next, so wait for it to go rather than leaving them
-        # Terminating behind the pvc-protection finaliser.
-        CONTAINER_IMPORT.wait_for_pods_gone(ns, f"app={name}")
-        homestead_routes.forget("wl", "ov", "network")
-    for claim in wanted:
-        ksend("DELETE", f"/api/v1/namespaces/{plan['namespace']}/"
-                        f"persistentvolumeclaims/{claim}")
-        removed.append(f"volume {claim}")
-        homestead_routes.forget("vol", "stor")
     # A claim something still mounts only gets a deletion stamp, so
     # say it is releasing rather than reporting it gone.
-    releasing = []
+    releasing, unchecked = [], []
     for claim in wanted:
         try:
             live = kget(f"/api/v1/namespaces/{plan['namespace']}/"
                         f"persistentvolumeclaims/{claim}")
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                unchecked.append(claim)
+            continue
         except Exception:
+            unchecked.append(claim)
             continue
         if (live.get("metadata", {}) or {}).get("deletionTimestamp"):
             releasing.append(claim)
@@ -699,6 +761,11 @@ def _delete_import(request):
     if result.get("releasing"):
         result["message"] += (" — " + ", ".join(result["releasing"])
                               + " will finish deleting once released")
+    if unchecked:
+        result["message"] += (f" — Homestead could not check whether {', '.join(unchecked)} "
+                              "has finished deleting")
+    if not state["pods_gone"]:
+        result["message"] += " — the app's pods had not stopped yet, so its volumes can take a moment to finish deleting"
     result["removed"] = removed
     return result
 

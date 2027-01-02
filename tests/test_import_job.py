@@ -355,7 +355,8 @@ class ImportJobTests(unittest.TestCase):
         handler._send = mock.Mock()
         with mock.patch.object(CONTAINER_IMPORT, "import_cleanup_plan", return_value=plan), \
              mock.patch.object(CONTAINER_IMPORT, "delete_import", return_value=result) as cleanup, \
-             mock.patch.object(server.KUBE_HELPERS, "ksend") as send, mock.patch.object(server.OVERVIEW_ROUTES, "guard_managed_smb"):
+             mock.patch.object(server.KUBE_HELPERS, "ksend") as send, mock.patch.object(server.OVERVIEW_ROUTES, "guard_managed_smb"), \
+             mock.patch.object(server.NET_SERVICES, "workload_service_names", return_value=[]):
             handler.do_POST()
         send.assert_not_called()
         return handler._send.call_args.args, cleanup

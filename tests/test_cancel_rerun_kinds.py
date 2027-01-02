@@ -168,10 +168,22 @@ class DeployRemoved(Base):
         self.kube.fail(DEP, Died(), method="DELETE", applied=True)
         self.cut_off(op)
         self.assertIsNone(self.kube.object(DEP))
-        self.assertIsNotNone(self.kube.object(SVC))
+        # The Services go before the app (a failed one must leave the app, which finds the rest),
+        # so one may be gone already; the cut-off removal ends with none left either way.
         self.leader_round()
         self.finished(op)
         self.assertIsNone(self.kube.object(SVC))
+        self.assertIsNone(self.kube.object(SECRET))
+
+    def test_a_removal_cut_off_at_a_service_still_removes_the_app_and_its_secret_by_what_it_saved(self):
+        op = self.started()
+        self.kube.fail(SVC, Died(), method="DELETE", applied=True)
+        self.cut_off(op)
+        self.assertIsNone(self.kube.object(SVC))
+        self.assertIsNotNone(self.kube.object(DEP), "the app is kept until its addresses are gone")
+        self.leader_round()
+        self.finished(op)
+        self.assertEqual([None, None, None], [self.kube.object(path) for path in (DEP, SVC, SECRET)])
 
     def test_it_says_it_removed_the_app_not_that_it_was_already_gone(self):
         op = self.started()

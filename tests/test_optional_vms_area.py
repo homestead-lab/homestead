@@ -162,8 +162,9 @@ class VmAreaReadTests(unittest.TestCase):
         self.bound(IMPORTS, ksend=Paths({}, **{"/jobs/": http_error(500)}))
         with self.assertRaises(urllib.error.HTTPError):
             CONTAINER_IMPORT.delete_import("homestead-import-app", ns="apps")
+        # The Job is gone by then, so this one is named, with what to do, and does not ask to remove the import again.
         self.bound(IMPORTS, ksend=Paths({}, **{"/secrets/": http_error(403)}))
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaisesRegex(ValueError, "Still there: the borrowed source password homestead-import-app-source"):
             CONTAINER_IMPORT.delete_import("homestead-import-app", ns="apps")
         # A missing Job is read as no Job; any other read failure raises.
         self.bound(IMPORTS, ksend=Paths({}), kget=Paths({"items": []}, **{"/jobs/": http_error(404), "/daemonsets/": http_error(404)}))
