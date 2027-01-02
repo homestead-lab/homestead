@@ -56,7 +56,7 @@ function logSearchResults(d) {
 
 window.logSearch = (ns = "", name = "") => {
   LOGSEARCH.app = ns && name ? `${ns}/${name}` : "";
-  const apps = (STATE.data.wl || []).filter(w => !w.platform || `${w.ns}/${w.name}` === LOGSEARCH.app)
+  const apps = fleetRows(STATE.data.wl).filter(w => !w.platform || `${w.ns}/${w.name}` === LOGSEARCH.app)
     .map(w => `${w.ns}/${w.name}`).sort((a, b) => a.split("/")[1].localeCompare(b.split("/")[1]));
   const options = [`<option value="">Every app</option>`, ...apps.map(a =>
     `<option value="${esc(a)}"${a === LOGSEARCH.app ? " selected" : ""}>${esc(a.split("/")[1])} · ${esc(a.split("/")[0])}</option>`)];

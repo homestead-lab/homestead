@@ -1531,6 +1531,48 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
   document.addEventListener("keydown", typedConfirmKey, true);
 }
 
+/* The rows of one cluster, in a list that may hold every cluster's: two
+   clusters can each have an app, a VM or a host of one name (#1906). A dialog
+   finds its row with fleetRow: the held row's cluster's, or with none held this
+   one's; fleetRows is that cluster's part of the list. They are here, not in
+   fleet.js, because the dialogs of every page use them: without fleet.js, or
+   linked clusters, a row is found by its name and namespace alone. */
+const rowCluster = row => (row?.site && !row.site.self ? row.site.id : "");
+const heldCluster = () => (typeof window !== "undefined" && window.fleetHeld?.()) || "";
+function fleetRows(list, cluster = heldCluster()) { return (list || []).filter(row => rowCluster(row) === cluster); }
+function fleetRow(list, name, ns = null, cluster = heldCluster()) {
+  return (list || []).find(row => row.name === name && (ns === null || row.ns === ns) && rowCluster(row) === cluster) || null;
+}
+// A hover card says whose it is by its element.
+function fleetOfElement(el) {
+  const id = el?.closest?.("[data-cluster]")?.dataset.cluster || "";
+  return id === window.FLEET?.view?.self ? "" : id;
+}
+// One cluster's hosts as last read, or the Dashboard's when that list has none of them.
+function fleetHosts(cluster = heldCluster()) {
+  const kept = fleetRows(STATE.data.nodes, cluster);
+  return kept.length ? kept : fleetRows(STATE.data.ov?.nodes, cluster);
+}
+/* The hosts a dialog read, kept for the next one: a linked cluster's go beside
+   this one's, marked as its own, never in their place. */
+function fleetKeepNodes(nodes) {
+  const id = heldCluster(), name = window.FLEET?.view?.members?.find(m => m.id === id)?.name || id;
+  STATE.data.nodes = !id ? nodes : [...(STATE.data.nodes || []).filter(row => rowCluster(row) !== id), ...nodes.map(n => ({ ...n, site: { id, name, self: false } }))];
+}
+/* What the held row's cluster runs on. This cluster's is kept (loadPlatform);
+   a linked one's is read here, once, and {} when it could not be. */
+async function fleetPlatform() {
+  const cluster = heldCluster();
+  if (!cluster) return (typeof STATE !== "undefined" && STATE.platform) || {};
+  try { return FLEET.platforms[cluster] ||= await api("/api/platform"); } catch (e) { return {}; }
+}
+function fleetPlatformRead() { const cluster = heldCluster(); return (cluster ? FLEET.platforms[cluster] : STATE.platform) || {}; }
+// The row is not in the list any more: nothing to change, and no defaults to save over it.
+function rowGone(title, name) {
+  modal(title, UI.callout("warn", `${name} was not found`, "It is not in the list last read, so there is nothing here to change.") + UI.actions(UI.cancel("Close")));
+}
+if (typeof window !== "undefined") Object.assign(window, { fleetRows, fleetRow, fleetOfElement, fleetHosts, fleetKeepNodes, fleetPlatform, fleetPlatformRead, rowGone });
+
 /* Keyboard reach (#487). Older markup opens things from a tr, span, div or
    a link without an href, which Tab skips: each gets a tab stop (and a
    button role, except a table row, which stays a row) and Enter or Space

@@ -11,8 +11,9 @@ test("closing a console asks nothing: keys typed into the VM are not edits", () 
 });
 
 test("the screen says why it is black when the picture is on a passed-through GPU", () => {
-  const note = new Function("STATE", "UI", between(source, "function vmConsoleDisplayNote", "window.vmConsoleDisplayNote") + "return vmConsoleDisplayNote;")(
+  const note = new Function("STATE", "fleetRow", "UI", between(source, "function vmConsoleDisplayNote", "window.vmConsoleDisplayNote") + "return vmConsoleDisplayNote;")(
     { data: { vms: [{ ns: "vms", name: "gpu", display: "gpu" }, { ns: "vms", name: "plain", display: "virtual" }, { ns: "vms", name: "headless", display: "none" }] } },
+    (list, name, ns) => list.find(x => x.ns === ns && x.name === name) || null,
     { callout: (tone, title) => `${tone}:${title}` });
   assert.equal(note("vms", "gpu"), "warn:No virtual display: the picture is on the passed-through GPU");
   assert.equal(note("vms", "headless"), "warn:No virtual display");

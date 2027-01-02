@@ -438,7 +438,7 @@ window.vipChange = ip => {
 function vipRoutes(ip) {
   const vip = (STATE.data.network?.vips || []).find(v => v.ip === ip);
   return (vip?.listeners || []).map(l => {
-    const w = (STATE.data.wl || []).find(x => x.name === l.service && (x.ns === l.namespace || !l.namespace));
+    const w = fleetRow(STATE.data.wl, l.service, l.namespace || null);
     return { port: l.port, app: l.service, node: (w?.nodes || [])[0] || "" };
   });
 }

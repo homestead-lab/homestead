@@ -101,7 +101,7 @@ window.logAlertEdit = (id = "") => {
   const rule = id ? LOGALERT.rules.find(r => r.id === id) : LOGALERT.draft;
   if (!rule) return;
   LOGALERT.draft = { ...rule };
-  const apps = (STATE.data.wl || []).filter(w => !w.platform).map(w => `${w.ns}/${w.name}`).sort((a, b) => a.split("/")[1].localeCompare(b.split("/")[1]));
+  const apps = fleetRows(STATE.data.wl).filter(w => !w.platform).map(w => `${w.ns}/${w.name}`).sort((a, b) => a.split("/")[1].localeCompare(b.split("/")[1]));
   const several = rule.apps.length > 1;
   const appField = several
     ? UI.field("Apps", `<div class="small">${esc(rule.apps.map(a => a.split("/")[1]).join(", "))}</div>`)

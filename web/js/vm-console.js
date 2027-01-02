@@ -25,7 +25,7 @@ window.vmConsoleDismiss = () => { if (VMC.rfb || VMC.socket) vmConsoleStop(); };
 /* A VM with a GPU passed through and no virtual display adapter draws on
    the GPU's own outputs: the screen here stays black, so it says why. */
 function vmConsoleDisplayNote(ns, name) {
-  const vm = (STATE.data.vms || []).find(v => v.ns === ns && v.name === name);
+  const vm = fleetRow(STATE.data.vms, name, ns);
   if (!vm || !vm.display || vm.display === "virtual") return "";
   return vm.display === "gpu"
     ? UI.callout("warn", "No virtual display: the picture is on the passed-through GPU",

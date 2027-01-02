@@ -428,8 +428,9 @@ function nodeAttention(n) {
     ${UI.actions(UI.button("Review in Health", "HealthInsights.open('health')"))}`);
 }
 /* A host's card on the Dashboard: what the compact summary leaves out. */
-if (typeof HOVER_CARDS === "object") HOVER_CARDS["dash-host"] = name => {
-  const n = ((STATE.data.ov || {}).nodes || STATE.data.nodes || []).find(x => x.name === name);
+if (typeof HOVER_CARDS === "object") HOVER_CARDS["dash-host"] = (name, el) => {
+  const list = (STATE.data.ov || {}).nodes || STATE.data.nodes || [];
+  const n = el ? fleetRow(list, name, null, fleetOfElement(el)) : list.find(x => x.name === name);
   if (!n) return "";
   const h = nodeHealth(n), known = v => typeof v === "number" && Number.isFinite(v), temp = h.ready ? nodeTemp(n) : null;
   return UI.card({ title: n.name, chipHtml: UI.chip(h.status, h.tone === "bad" ? "bad" : h.tone === "warn" ? "warn" : "ok", { size: "slim" }), rows: [
@@ -946,7 +947,7 @@ function hpPowerCard(n) {
 // The node probe can restart after the page opens. Refresh just this card,
 // preserving the inspected device list, focus and any review in progress.
 function refreshHpPower(n) {
-  const slot = $("#nodeHpPower"), previous = NODE_PICK.node.get(n.name);
+  const slot = $("#nodeHpPower"), previous = NODE_PICK.node.get(nodePickKey(n.name));
   if (!slot || !previous || previous.uid !== n.uid || previous.boot_id !== n.boot_id) return;
   const html = hpPowerCard(n);
   if (html === hpPowerCard(previous)) return;
@@ -957,7 +958,7 @@ function refreshHpPower(n) {
 
 let hpChange = null;
 window.reviewHpPower = (node, setting) => {
-  const n = NODE_PICK.node.get(node), hp = n?.temps?.hp_power;
+  const n = NODE_PICK.node.get(nodePickKey(node)), hp = n?.temps?.hp_power;
   const old = hp?.settings?.[setting];
   if (!hpPowerOptions.has(setting) || hpReadOnly.has(setting) || !hp?.editable || !hpValid(setting, old)) return;
   const choices = hpChoices.get(setting);
@@ -989,12 +990,13 @@ window.saveHpPower = async () => {
   hpChange = null;
   const button = $("#hpSave");
   button.disabled = true;
+  const key = nodePickKey(plan.node);      // the page's cluster now: another page may be open when the save answers
   try {
     const result = await api("/api/node/hp-power", {method:"POST", headers:{"Content-Type":"application/json"},
       body:JSON.stringify({...plan, confirm:plan.node, acknowledge:true}), timeout:100000, keep:true});
     if (!result?.saved || result.node !== plan.node || result.setting !== plan.setting || result.value !== plan.value)
       throw new Error("No BIOS change confirmed.");
-    const n = NODE_PICK.node.get(plan.node);
+    const n = NODE_PICK.node.get(key);
     if (n?.uid === plan.uid && n?.boot_id === plan.boot_id && n?.temps?.hp_power?.settings?.[plan.setting] === plan.old) {
       n.temps.hp_power.settings[plan.setting] = result.value;
       if ($("#nodePage")?.dataset.node === plan.node) {
@@ -1022,11 +1024,13 @@ window.nodeDetail = (name, fromRoute = false) => {
    same chips toggle instead and light up when picked (#589), with Select
    all, Clear and Move selected; Escape in the card ends it. */
 const NODE_PICK = { on: new Set(), picked: new Map(), node: new Map() };
+// By cluster too: a linked cluster can have a host of the same name (#1906).
+const nodePickKey = name => `${window.fleetHeld?.() || ""}/${name}`;
 // The host page draws from its own answer, which STATE.data.nodes may not hold.
-window.nodeRemember = n => NODE_PICK.node.set(n.name, n);
+window.nodeRemember = n => NODE_PICK.node.set(nodePickKey(n.name), n);
 const nodeIds = n => n.workload_ids || n.workloads.map(w => `lab/${w}`);
 function nodeWorkloadChips(n) {
-  const ids = nodeIds(n), selecting = NODE_PICK.on.has(n.name), picked = NODE_PICK.picked.get(n.name) || new Set();
+  const key = nodePickKey(n.name), ids = nodeIds(n), selecting = NODE_PICK.on.has(key), picked = NODE_PICK.picked.get(key) || new Set();
   if (!ids.length) return '<span class="dim xs">No apps are scheduled here</span>';
   const chips = ids.map(id => { const [ns, name] = id.split("/");
     return selecting
@@ -1042,24 +1046,24 @@ function nodeWorkloadChips(n) {
   return `<div onkeydown="nodeChipsKey(event,${jsq(n.name)})"><div id="nodeChips">${chips}</div>${bar}</div>`;
 }
 window.nodeWorkloadChips = nodeWorkloadChips;
-const nodeRedraw = name => { const n = NODE_PICK.node.get(name) || (STATE.data.nodes || []).find(x => x.name === name);
+const nodeRedraw = name => { const n = NODE_PICK.node.get(nodePickKey(name)) || fleetRow(STATE.data.nodes, name);
   const box = $("#nodeChipsCard"); if (n && box) box.innerHTML = nodeWorkloadChips(n); };
-window.nodeSelect = (name, on) => { on ? NODE_PICK.on.add(name) : (NODE_PICK.on.delete(name), NODE_PICK.picked.delete(name)); nodeRedraw(name); };
-window.nodePick = (name, id, on) => { const s = NODE_PICK.picked.get(name) || new Set(); on ? s.add(id) : s.delete(id); NODE_PICK.picked.set(name, s); nodeRedraw(name); };
+window.nodeSelect = (name, on) => { const key = nodePickKey(name); on ? NODE_PICK.on.add(key) : (NODE_PICK.on.delete(key), NODE_PICK.picked.delete(key)); nodeRedraw(name); };
+window.nodePick = (name, id, on) => { const key = nodePickKey(name), s = NODE_PICK.picked.get(key) || new Set(); on ? s.add(id) : s.delete(id); NODE_PICK.picked.set(key, s); nodeRedraw(name); };
 // A click in select mode: the chip toggles, and keeps focus once redrawn.
-window.nodeToggle = (name, id) => { const s = NODE_PICK.picked.get(name) || new Set();
+window.nodeToggle = (name, id) => { const s = NODE_PICK.picked.get(nodePickKey(name)) || new Set();
   nodePick(name, id, !s.has(id));
   // ids are namespace/name, Kubernetes names: safe in a quoted selector.
   $(`#nodeChips [data-id="${id}"]`)?.focus(); };
 window.nodeChipsKey = (event, name) => {
-  if (event.key !== "Escape" || !NODE_PICK.on.has(name) || (window.modalIsOpen && modalIsOpen())) return;
+  if (event.key !== "Escape" || !NODE_PICK.on.has(nodePickKey(name)) || (window.modalIsOpen && modalIsOpen())) return;
   event.preventDefault(); event.stopPropagation(); nodeSelect(name, false);
   // The chip that had focus is gone; Select takes it, so the keyboard keeps its place.
   $('#nodeChipsCard button[onclick^="nodeSelect"]')?.focus(); };
-window.nodePickAll = (name, on, ids = []) => { NODE_PICK.picked.set(name, new Set(on ? ids : [])); nodeRedraw(name); };
+window.nodePickAll = (name, on, ids = []) => { NODE_PICK.picked.set(nodePickKey(name), new Set(on ? ids : [])); nodeRedraw(name); };
 // The review opens on another host that takes work - never this one.
-window.nodeMoveSelected = name => { const s = NODE_PICK.picked.get(name); if (!s?.size) return;
-  const to = ((STATE.data.nodes || []).find(x => x.name !== name && x.schedulable !== false) || {}).name || "";
+window.nodeMoveSelected = name => { const s = NODE_PICK.picked.get(nodePickKey(name)); if (!s?.size) return;
+  const to = (fleetRows(STATE.data.nodes).find(x => x.name !== name && x.schedulable !== false) || {}).name || "";
   moveSeveral([...s], to, name); };
 
 async function nodePage(name) {
@@ -1420,7 +1424,7 @@ window.hardwareFeatureEdit = async id => {
   let hostsUnread = "";
   // A feature is one cluster's: its hosts only, never another cluster's rows (#1211, #1905).
   const cluster = hardwareCluster();
-  let nodes = (STATE.data.nodes || STATE.data.ov?.nodes || []).filter(n => (remoteRow(n) ? n.site.id : "") === cluster);
+  let nodes = fleetHosts(cluster);
   if (!nodes.length) {
     try { nodes = await api("/api/nodes"); if (!cluster) STATE.data.nodes = nodes; } catch (e) { hostsUnread = e.message; }
   }
