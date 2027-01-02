@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+import homestead_names as NAMES
 import homestead_share_health as H
 import homestead_update_rollouts as R
 import homestead_os_rollout as OS
@@ -167,8 +168,9 @@ class SharedStorageTests(unittest.TestCase):
 
     def test_automatic_snapshot_cannot_start_on_stuck_share(self):
         import homestead_autoupdate as auto
+        self.dep["metadata"]["annotations"] = {"homestead.io/update-mode": "auto"}
         self.data["/apis/apps/v1/namespaces/lab/deployments/app"] = self.dep
-        with patch.object(auto, "kget", self.read), patch.object(auto, "longhorn_snapshot") as start:
+        with patch.object(auto, "kget", self.read), patch.object(auto, "names", NAMES), patch.object(auto, "longhorn_snapshot") as start:
             result = auto.resolve({"ref": dict(namespace="lab", name="app")}, self.fail)
             self.assertEqual(result[0], "failed")
             self.assertIn("Cluster Health", result[2])
