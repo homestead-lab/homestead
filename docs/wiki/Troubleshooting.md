@@ -409,6 +409,8 @@ to see the reason. If the registry is unavailable or rate limiting requests,
 wait and try **Check now** later. For an authentication error, check the
 registry credentials. These warnings stay out of the notification bell.
 Available updates and failed rollouts still appear there.
+If the whole check fails, the dialog says why. A check of many images can take a
+minute: some registries list thousands of tags.
 
 ### An app Flux applies restarted twice
 

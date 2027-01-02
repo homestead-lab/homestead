@@ -18,6 +18,7 @@ import homestead_operations as OPS
 import homestead_image_queue as IMAGE_QUEUE
 import homestead_routes as ROUTER
 import homestead_forced as FORCED
+import homestead_read_deadline as DEADLINE
 
 # The forced checks' answers (homestead_forced): forgotten when an image or the channel changes.
 FORCED_KEYS = ("image-updates", "image-updates:homestead")
@@ -194,6 +195,12 @@ def _report(request):
     force = (request.query.get("force") or ["0"])[0].lower() in ("1", "true", "yes")
     # Settings › Homestead checks Homestead's own parts, not every app.
     only = (request.query.get("only") or [""])[0] == "homestead"
+    # The policy first, in the request's 15 s, so a cluster that does not
+    # answer still ends it in time. Then no deadline: a scan asks every
+    # registry, which takes longer than that with a few dozen apps, and the
+    # cluster reads around it were refused with the report in hand (#1954).
+    policy = update_policy_status()
+    DEADLINE.lift()
     if not force:
         answer = CHECKS.report(False)
     elif only:
@@ -201,7 +208,7 @@ def _report(request):
     else:
         answer = FORCED.run(FORCED_KEYS[0], lambda: CHECKS.report(True))
     answer = json.loads(json.dumps(answer))      # a copy: the forced answer is shared
-    answer["policy"] = update_policy_status()
+    answer["policy"] = policy
     return answer
 
 

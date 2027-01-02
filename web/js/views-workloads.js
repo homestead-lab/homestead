@@ -168,7 +168,7 @@ function checkedAgo() {
   return "checked " + (secs < 90 ? "just now" : fmtAgo(secs));
 }
 
-async function loadImageUpdates(force = false, quiet = false, only = "") {
+async function loadImageUpdates(force = false, quiet = false, only = "", failed = () => {}) {
   try {
     // A forced check outlives the page it started on: its answer is for the
     // whole app, not just the view that asked. only="homestead" checks
@@ -216,6 +216,7 @@ async function loadImageUpdates(force = false, quiet = false, only = "") {
     return report;
   } catch (e) {
     if (!quiet && force) toast("Could not check for image updates. " + e.message, "warn");
+    failed(e.message);
     return null;
   }
 }
@@ -248,11 +249,14 @@ window.imageUpdateCenter = async (force = false) => {
     .map(box => updateKey(box.dataset.ns, box.dataset.name))) : null;
   window.__imageUpdateCenterOpening = opening;
   modal("Image updates", `<div id="imageUpdatesLoading" class="empty"><span class="spin2"></span>${force ? "Checking registries…" : "Reading image updates…"}</div>`, true);
-  const report = await loadImageUpdates(force, true);
+  let why = "";
+  const report = await loadImageUpdates(force, true, "", message => { why = message; });
   if (window.__imageUpdateCenterOpening !== opening || !$("#imageUpdatesLoading") || $("#modal").classList.contains("hidden")) return;
   if (!report) {
-    // A quiet load says nothing when it fails, so this dialog has to.
-    $("#mbody").innerHTML = UI.callout("warn", "The registries could not be checked", "Try again before updating.")
+    // A quiet load says nothing when it fails, so this dialog has to, in the
+    // server's own words: a registry that fails is a note on its app's row.
+    $("#mbody").innerHTML = UI.callout("warn", force ? "The check did not finish" : "Image updates could not be read",
+      esc(why || "Homestead did not answer. Try again in a moment."))
       + UI.actions(UI.cancel("Close") + UI.button("Try again", "imageUpdateCenter(true)"));
     return;
   }
