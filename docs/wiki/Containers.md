@@ -524,7 +524,10 @@ container and a count at the top of the page.
 ![Image updates](https://github.com/homestead-lab/homestead/releases/latest/download/homestead-image-updates.jpg)
 
 **Update** pins the new image, watches the rollout (pulling, starting, ready),
-and keeps the previous image so **Roll back** returns to exactly it.
+and keeps the previous image so **Roll back** returns to exactly it. After a
+roll-back the app goes on following the tag it had, so it is still offered
+updates. If Image updates says that an image has no tag to follow, open **Edit**
+and set **Image** to the image with its tag.
 Every host that still holds the old image, such as one the app moved off,
 downloads the new image too, so the app can start there again without waiting
 for a download.
