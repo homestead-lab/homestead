@@ -349,6 +349,33 @@ class CallTests(Base):
         self.assertNotIn("other", lines)
         self.assertIn("conditions", full)
 
+    def test_activity_filters_by_namespace_and_separates_cleanup_from_copy_progress(self):
+        cleanup = {"namespace": "lab", "pvc_name": "media", "robustness": "degraded",
+                   "snapshot_cleanup": {"active": True, "percent": 21, "replicas": [{"replica": "private"}]},
+                   "copies": [{"node": "one", "whole": True, "disk_id": "private"},
+                              {"node": "two", "whole": False, "retry_count": 3, "last_failed_at": "then"}]}
+        rows = [cleanup, dict(cleanup, namespace="other"), {"namespace": "lab", "robustness": "healthy"},
+                {"namespace": "lab", "pvc_name": "data", "rebuild": {"pct": 0},
+                 "rebuild_failure": {"count": 1, "reason": "private"}, "restore": {"pct": 42},
+                 "snapshot_queue": {"paused": True, "items": [{"state": "Queued"}, {"state": "Queued"}]}}]
+        with mock.patch.object(TOOLS, "call", return_value=rows) as get:
+            result = self.call("list_volumes", {"namespace": "lab", "activity_only": True}, key())
+        get.assert_called_once()
+        self.assertFalse(result["isError"])
+        body = result["content"][0]["text"]
+        self.assertNotIn("private", body)
+        media, data = json.loads(body)
+        self.assertEqual(21, media["activity"]["snapshot_cleanup"]["percent"])
+        self.assertNotIn("rebuild", media["activity"])
+        self.assertEqual(["one"], media["activity"]["complete_hosts"])
+        self.assertEqual([], media["activity"]["rebuilding_on"])
+        self.assertEqual(3, media["activity"]["copies"][1]["retry_count"])
+        self.assertEqual(0, data["activity"]["rebuild"]["percent"])
+        self.assertEqual(42, data["activity"]["restore"]["percent"])
+        self.assertEqual(1, data["activity"]["rebuild_history"]["count"])
+        self.assertIsNone(data["activity"]["copies"])
+        self.assertEqual({"Queued": 2}, data["activity"]["snapshot_queue"]["counts"])
+
     def test_a_refused_scale_says_what_the_review_found_and_how_to_accept_it(self):
         k = key(["read", "containers:manage"], role="operator")
         refused = TOOLS.ToolError("review node memory before starting", {"error": "x", "plan": {"warnings": ["k3s-1 would be 92% reserved"]}})

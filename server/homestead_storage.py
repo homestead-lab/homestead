@@ -59,7 +59,7 @@ def _moving_copy(volume, whole=None):
     return int(keeps) if whole is None or whole >= int(keeps) else 0
 
 
-def _volume_health_reason(volume):
+def _volume_health_reason(volume, progress=None):
     """Why Longhorn is unhappy with a volume, in its own words.
 
     "degraded" on its own sends people to the Longhorn UI to find out what it
@@ -91,8 +91,16 @@ def _volume_health_reason(volume):
     elif scheduling:
         reason = scheduling
     elif robustness == "degraded":
-        # Longhorn reports no condition while it is simply catching up.
-        reason = "a replica is rebuilding; the volume is readable and writable meanwhile"
+        # Degraded alone does not mean the engine has begun copying data.
+        progress = progress or {}
+        cleanup = progress.get("snapshot_cleanup") or {}
+        rebuild = progress.get("rebuild")
+        if rebuild and not rebuild.get("error"):
+            reason = "a replica is rebuilding; the volume is readable and writable meanwhile"
+        elif cleanup.get("active"):
+            reason = "Snapshot cleanup is running. Longhorn has not reported an active copy transfer."
+        else:
+            reason = "A complete copy is missing. Check the copy status before restarting a host."
     elif robustness == "faulted":
         reason = "every replica is unusable, so the volume cannot be attached"
     return reason[:300], conditions, scheduling
@@ -550,6 +558,8 @@ def volume_copies(faulted=(), recovery=None, *, volumes=(), engines=()):
             "detached": detached,
             "whole": whole,
             "rebuilding": rebuilding,
+            **({"retry_count": spec["rebuildRetryCount"]} if spec.get("rebuildRetryCount") else {}),
+            **({"last_failed_at": spec["lastFailedAt"]} if spec.get("lastFailedAt") else {}),
             **({"pending_rebuild": True} if pending else {}),
             "state": "unknown" if unknown else "rebuilding" if rebuilding else "not in use by Longhorn" if unused else
                      status.get("currentState", "") or ("failed" if spec.get("failedAt") else "stopped")})
@@ -652,7 +662,7 @@ def get_volumes(pods=None):
         wls = ks.get("workloadsStatus") or []
         pvc_obj = pvcs.get((ks.get("namespace", ""), ks.get("pvcName", "")), {})
         pvc_spec = pvc_obj.get("spec", {}) or {}
-        health_reason, conditions, scheduling_error = _volume_health_reason(v)
+        health_reason, conditions, scheduling_error = _volume_health_reason(v, progress.get(v["metadata"]["name"]))
         # Kept after its claim went - an old copy from a storage class change,
         # or a claim deleted with its data retained. Longhorn still names the
         # claim it had, which may now be another volume's.
