@@ -239,7 +239,7 @@ COOKIES = {**dict.fromkeys(COOKIE_NAMES.OWN, "/"), MOVE_COOKIE.NAME: MOVE_COOKIE
 # The only response headers a route may set: everything else (framing,
 # encoding, caching, security, cross-origin, cookies) is the server's own.
 ROUTE_HEADERS = ("location", "content-disposition", "retry-after", "etag", "last-modified", "vary",
-                 "x-homestead-fleet-missing")
+                 "x-homestead-fleet-missing", "x-homestead-old")
 # Request headers a route never sees: they carry a secret, or the fleet
 # signature that conn.fleet already checked.
 SECRET_HEADERS = ("cookie", "authorization", "proxy-authorization", "cf-access-jwt-assertion", "x-homestead-fleet")
@@ -419,14 +419,29 @@ def call(route, request):
     naming the field, not a KeyError's 500 (#1733)."""
     if request is not None and type(request.body) is dict:
         request = request._replace(body=REQUEST_ERRORS.body(request.body))
-    cuts = DEADLINE.cuts()
+    cuts, olds = DEADLINE.cuts(), DEADLINE.olds()
     try:
         answer = route.handler(request)
     except Exception as error:
         if not isinstance(error, DEADLINE.Spent) and DEADLINE.cuts() == cuts:
             raise
         return _out_of_time()
-    return _out_of_time() if DEADLINE.cuts() > cuts else answer
+    if DEADLINE.cuts() > cuts:
+        return _out_of_time()
+    return _said_old(answer) if DEADLINE.olds() > olds else answer
+
+
+def _said_old(answer):
+    """An answer that holds one known from before, served because a new one was
+    not ready in time: X-Homestead-Old says so, and the page counts the refresh
+    as one that did not work (core-api.js), so it says it shows what was read
+    then once that lasts."""
+    mark = ("X-Homestead-Old", "1")
+    if isinstance(answer, Reply):
+        return answer._replace(headers=tuple(answer.headers) + (mark,))
+    if isinstance(answer, (Raw, Stream)):
+        return answer
+    return Reply(200, answer, headers=(mark,))
 
 
 def _out_of_time():

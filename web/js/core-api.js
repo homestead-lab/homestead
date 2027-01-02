@@ -91,6 +91,8 @@ async function api(path, opts) {
   }
   // A proxy's error page in place of Homestead's answer (Homestead's own are JSON).
   if (joined && [502, 503, 504].includes(r.status) && !(r.headers.get("content-type") || "").includes("json")) joined.unanswered = true;
+  // An answer from before, served because a new one was not ready in time: the refresh did not work.
+  if (joined && r.headers.get("x-homestead-old") === "1") joined.old = true;
   const missing = r.headers.get("x-homestead-fleet-missing");
   if (missing && window.fleetNoteMissing) window.fleetNoteMissing(missing);
   const ct = r.headers.get("content-type") || "";

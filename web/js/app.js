@@ -370,7 +370,8 @@ async function refresh(force, signal) {
     if (cancel) signal.removeEventListener("abort", cancel);
     if (STATE.refreshRead === owner) { STATE.busy = false; delete STATE.refreshRead; }
     // A read the page kept to itself (Volumes keeps its last answer) fails the tick too.
-    if (worked !== null) noteRefresh(page, worked && !owner.unanswered, !!owner.unanswered);
+    // So does one answered with what was known before (x-homestead-old).
+    if (worked !== null) noteRefresh(page, worked && !owner.unanswered && !owner.old, !!owner.unanswered);
   }
 }
 window.refresh = refresh;
