@@ -62,6 +62,17 @@ def _told_apart(daemonset, pod):
             and ((pod.get("metadata") or {}).get("labels") or {}).get("app") == NAMES.BRAND)
 
 
+def _owned(found):
+    """Only reconcile a policy marked and owned by the node probe, including a prior install."""
+    meta = found.get("metadata") or {}
+    owners = meta.get("ownerReferences") or []
+    return (meta.get("uid") and meta.get("resourceVersion") and not meta.get("deletionTimestamp")
+            and (meta.get("labels") or {}).get(NAMES.key("managed")) == "true"
+            and len(owners) == 1 and owners[0].get("apiVersion") == "apps/v1"
+            and owners[0].get("kind") == "DaemonSet" and owners[0].get("name") == NAMES.NODEPROBE
+            and bool(owners[0].get("uid")))
+
+
 def ensure(kget, ksend, namespace, home, pod_name):
     """Keep the probe's policy while the probe, in namespace, is installed.
     home and pod_name are Homestead's own namespace and pod. Returns "made",
@@ -73,11 +84,15 @@ def ensure(kget, ksend, namespace, home, pod_name):
     pod = (KUBE.get_optional(f"/api/v1/namespaces/{home}/pods/{pod_name}", read=kget) if pod_name else None) or {}
     policies = f"/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies"
     ours = KUBE.get_optional(f"{policies}/{POLICY}", read=kget)
+    if ours is not None and not _owned(ours):
+        return ""  # A matching name does not grant permission to take over another policy.
     if not _told_apart(daemonset, pod):
         if ours is None:
             return ""
         try:
-            ksend("DELETE", f"{policies}/{POLICY}")
+            ksend("DELETE", f"{policies}/{POLICY}", {
+                "apiVersion": "v1", "kind": "DeleteOptions",
+                "preconditions": {k: ours["metadata"][k] for k in ("uid", "resourceVersion")}})
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise

@@ -107,6 +107,31 @@ class PolicyTests(Base):
         self.assertEqual("made", self.ensure())
         self.assertEqual([("POST", POLICIES)], self.written())
 
+    def test_a_same_name_policy_is_not_adopted_or_deleted(self):
+        for host_network in (False, True):
+            for change in ("unmarked", "unowned", "another owner"):
+                with self.subTest(host_network=host_network, change=change):
+                    self.cluster(homestead(hostNetwork=host_network))
+                    obj = ACCESS.policy(self.kube.object(DAEMONSET), "lab")
+                    meta = obj["metadata"]
+                    if change == "unmarked":
+                        meta.pop("labels")
+                    elif change == "unowned":
+                        meta.pop("ownerReferences")
+                    else:
+                        meta["ownerReferences"][0]["name"] = "metrics"
+                    self.kube.add(obj)
+                    self.assertEqual("", self.ensure())
+                    self.assertEqual([], self.written())
+                    self.assertIsNotNone(self.kube.object(OURS))
+
+    def test_delete_is_conditional_on_the_exact_policy_reviewed(self):
+        self.cluster(homestead(hostNetwork=True))
+        self.kube.add(ACCESS.policy(self.kube.object(DAEMONSET), "lab"))
+        meta = self.kube.object(OURS)["metadata"]
+        self.assertEqual("removed", self.ensure())
+        self.assertEqual({k: meta[k] for k in ("uid", "resourceVersion")}, self.kube.writes[-1][2]["preconditions"])
+
     def test_another_replica_making_it_first_is_fine(self):
         self.cluster()
         self.kube.fail(POLICIES, 409, method="POST")
