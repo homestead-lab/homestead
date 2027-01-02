@@ -84,7 +84,7 @@ const Timeline = (() => {
     if (typeof ME === "undefined" || !ME || document.hidden || now - state.marked < MARK_EVERY) return;
     state.marked = now;
     try {
-      const answer = await api("/api/timeline/seen", { method: "POST", body: "{}" });
+      const answer = await api("/api/timeline/seen", { method: "POST", body: "{}", home: true });
       state.seenError = answer && answer.ok === false ? answer.reason || "" : "";
     } catch (e) {
       state.seenError = e?.message || String(e);

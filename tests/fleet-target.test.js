@@ -7,8 +7,10 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
 const between = require("./helpers/between");
 
-// An element that knows which of the given selectors it sits inside.
+// An element that knows which of the given selectors it sits inside. index.html has all of these in .main but the sidebar's.
 function element(inside = [], extra = {}) {
+  if (inside.some(s => ["#views", "#searchwrap", "#searchbtn", "#pagebar", "#phonePrimary", "#refresh", "#title", "#staleNotice", "#crumb", "#bell", "#bottombar"].includes(s))) inside = [...inside, ".main"];
+  if (inside.includes("#nav")) inside = [...inside, ".side"];
   return { closest: selector => selector.split(",").map(s => s.trim()).some(s => inside.includes(s)) ? { dataset: extra.dataset || {} } : null,
     ...extra };
 }
@@ -47,6 +49,11 @@ test("a confirmation, a row's menu or a suggestion list keeps the row's cluster"
   assert.equal(t.save(), "branch");
   t.click(element([".suggest-pop"]));
   assert.equal(t.save(), "branch");
+  // The free addresses of an address field, and a download's link, which a script adds to the page and clicks.
+  for (const place of [".ipam-pop", "a[download]"]) {
+    t.click(element([place]));
+    assert.equal(t.save(), "branch", place);
+  }
   // The "…" menu is moved out of its row; it still belongs to that row.
   t.click(t.rowOf("home"));
   t.click(element([".actionmenu-portal"], { closest(selector) {
@@ -63,6 +70,27 @@ test("after a row on another cluster, the phone's bottom bar, search or a page b
     t.click(element([place, "#app"]));
     assert.equal(t.save(), "", `a click in ${place} acts on this cluster`);
   }
+});
+
+/* What is put straight into the page's body is in no row, dialog or page, so
+   a click in it would end the hold and the next save go to this cluster. */
+test("whatever is added to the page's body is known to fleet.js", () => {
+  const KNOWN = {
+    "auth.js": [2, ".signin-lapsed"], "config-backup.js": [1, "a[download]"], "core-modal.js": [1, ".askdlg"],
+    "core-tooltips-sort.js": [2, "#uiTooltip", "#uiCard"], "core.js": [1, "", "a text field for copying, never clicked"],
+    "dashboard.js": [1, "", "the widget being dragged, on a page with no rows"],
+    "details-panel.js": [1, "", "the details panel names its item's cluster itself (data-cluster); its backdrop closes it"],
+    "filemanager.js": [1, "a[download]"], "fleet.js": [1, ".fleet-menu"], "gitops.js": [1, "a[download]"], "ipam-picker.js": [1, ".ipam-pop"],
+    "passthrough.js": [1, "a[download]"], "troubleshooting.js": [1, "a[download]"], "ui.js": [3, ".actionmenu-portal", ".suggest-pop", ".backtop"] };
+  const fleet = fs.readFileSync("web/js/fleet.js", "utf8"), lists = [...fleet.matchAll(/^const FLEET_(?:FLOATING|ASIDE|OWN_PAGE) = "(.*)";$/gm)].flatMap(m => m[1].split(", "));
+  const found = {};
+  for (const file of fs.readdirSync("web/js").filter(f => f.endsWith(".js") && !f.startsWith("demo"))) {
+    const n = [...fs.readFileSync(`web/js/${file}`, "utf8").matchAll(/document\.body\.(?:append|appendChild|prepend|insertBefore|insertAdjacent\w+)\(/g)].length;
+    if (n) found[file] = n;
+  }
+  assert.deepEqual(found, Object.fromEntries(Object.entries(KNOWN).map(([file, [n]]) => [file, n])),
+    "say in fleet.js (FLEET_FLOATING, FLEET_ASIDE or FLEET_OWN_PAGE) whose cluster a click in the new element is about, then name it here");
+  for (const [file, [, ...places]] of Object.entries(KNOWN)) for (const place of places.filter(p => /^\S+$/.test(p))) assert.ok(lists.includes(place), `${file}: ${place}`);
 });
 
 test("moving to another page without a click (Back, a link) acts here", () => {
@@ -88,6 +116,43 @@ test("a page opened from another cluster's row - a host's own page - acts on tha
   assert.equal(t.save(), "branch");
   t.click(element(["#crumb", "#app"]));             // back to the list by the breadcrumb
   assert.equal(t.save(), "");
+});
+
+test("a linked host's page keeps its cluster for its buttons in the top bar, and after the sidebar or the menu was opened", () => {
+  for (const [page, held] of [["https://h/hosts?node=b1", "branch"], ["https://h/hosts", ""]]) {
+    for (const place of ["#pagebar", "#phonePrimary", "#refresh", "#title", "#staleNotice", ".signin-lapsed", ".backtop", "#navscrim", "#uiCard"]) {
+      const t = setup();
+      t.ctx.STATE.view = "nodes";
+      t.click(t.rowOf("branch"));
+      t.goTo(page);
+      t.click(element([place]));
+      assert.equal(t.save(), held, `${place} at ${page}`);
+    }
+    for (const place of [".side", "#nav", "#bottombar", "#crumb", ".fleet-menu"]) {
+      const t = setup();
+      t.ctx.STATE.view = "nodes";
+      t.click(t.rowOf("branch"));
+      t.goTo(page);
+      t.click(element([place]));
+      assert.equal(t.save(), "", `${place} at ${page} is this cluster's`);
+      t.click(element(["#views"]));
+      assert.equal(t.save(), held, `the page's own button after ${place} at ${page}`);
+    }
+  }
+});
+
+test("a tapped notification is about this cluster, and a linked host's page under it keeps its own", () => {
+  for (const [page, held] of [["https://h/hosts?node=b1", "branch"], ["https://h/hosts", ""]]) {
+    const t = setup();
+    t.ctx.STATE.view = "nodes";
+    t.click(t.rowOf("branch"));
+    t.goTo(page);
+    t.ctx.fleetHere();
+    assert.equal(t.save(), "");
+    t.click(element(["#views"]));
+    assert.equal(t.save(), held, page);
+  }
+  assert.match(fs.readFileSync("web/js/pwa.js", "utf8"), /fleetHere\?\.\(\);\s*window\.openOperation\(event\.data\.href\)/);
 });
 
 test("back on the list, a page button acts here again", () => {
@@ -155,4 +220,15 @@ test("a search on another cluster's own page keeps that cluster (#1905)", () => 
   t.goTo("https://h/hosts?node=b1&q=disk");
   t.click(element(["#views", "#app"]));
   assert.equal(t.save(), "branch");
+});
+
+test("a click in the search field on another cluster's host page keeps that cluster; on the list it does not (#1905)", () => {
+  for (const [now, held] of [["https://h/hosts?node=b1", "branch"], ["https://h/hosts", ""]]) for (const place of ["#searchwrap", "#searchbtn"]) {
+    const t = setup();
+    t.ctx.STATE.view = "nodes";
+    t.click(t.rowOf("branch"));
+    t.goTo(now);
+    t.click(element([place, "#app"]));
+    assert.equal(t.save(), held, `${place} at ${now}`);
+  }
 });

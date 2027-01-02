@@ -11,8 +11,7 @@ const PT = { facts: {}, sequence: {} };
 /* Reopening a host reuses the last complete inspection. A stored snapshot
    is display data; every handoff still inspects the host again on the server. */
 function ptKey(node) {
-  const fleet = window.FLEET;
-  return JSON.stringify([fleet?.target && fleet.target !== fleet.view?.self ? fleet.target : "", node]);
+  return JSON.stringify([window.fleetHeld?.() || "", node]);
 }
 function ptBody(node, key = ptKey(node)) {
   const card = $("#nodeDevices");

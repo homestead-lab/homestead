@@ -100,7 +100,7 @@ async function viewDeploy(pre) {
   });
   (DCFG.template_devices || []).forEach(device => {
     const devicePaths = [device.host_path, device.container_path].filter(Boolean);
-    const feature = (STATE.data.hardwareFeatures || []).find(f => {
+    const feature = hardwareFeatures().find(f => {
       const featurePaths = [f.host_path, f.container_path].filter(Boolean);
       return featurePaths.some(fp => devicePaths.some(dp => dp === fp || dp.startsWith(fp + "/") || fp.startsWith(dp + "/")));
     });
