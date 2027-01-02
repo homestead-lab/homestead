@@ -19,6 +19,7 @@ import homestead_fetch as FETCH
 import homestead_components as COMPONENTS
 import homestead_kube as KUBE
 import homestead_operations as OPS
+import homestead_read_deadline as DEADLINE
 import homestead_routes
 
 kget = None
@@ -67,6 +68,7 @@ def channel(tag, prerelease=False):
     return "test"
 
 
+@DEADLINE.outside()
 def releases(force=False):
     """Harvester's published releases, newest first, cached for an hour."""
     if force or time.monotonic() - _releases["at"] > RELEASE_TTL or not _releases["at"]:

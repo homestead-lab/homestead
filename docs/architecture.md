@@ -45,6 +45,9 @@ in `homestead_request_scope.READ_ONLY_POSTS`, and so do the MCP read and
 preview tools (`homestead_mcp.PREVIEW_TOOLS`). A route whose reads ran out
 answers 503 (`homestead_routes.call`) rather than a page with parts missing.
 Background loops and changes have no deadline.
+A fetch from somewhere else in between those reads (GitHub's release lists)
+goes in `homestead_read_deadline.outside()`, so that waiting for it does not
+use up the cluster's time. It needs a limit of its own.
 
 ### Writes
 
