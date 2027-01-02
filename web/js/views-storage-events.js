@@ -57,12 +57,15 @@ function eventMatches(x) {
   const age = f.since ? (Date.now() - eventTime(x)) / 1000 : 0;
   if (f.since && age > EVENT_SINCE[f.since]) return false;
   if (eventTab() === "signins") {
-    return (!q || [x.user, x.ip, x.device, x.detail, x.via].join(" ").toLowerCase().includes(q))
+    return (!q || [x.user, x.ip, x.device, x.detail, x.via, x.peer].join(" ").toLowerCase().includes(q))
       && (!f.what || SIGNIN_GROUPS[f.what](x)) && (!f.user || x.user === f.user);
   }
   return (!q || [x.obj, x.ns, x.kind, x.reason, x.msg].join(" ").toLowerCase().includes(q))
     && (!f.type || x.type === f.type) && (!f.kind || x.kind === f.kind) && (!f.ns || x.ns === f.ns);
 }
+
+/* An address Cloudflare reported is shown as that, beside the connection's own. */
+const signinVia = x => (x.peer ? `reported by ${x.via || "Cloudflare"}, connection from ${x.peer}` : x.via && `via ${x.via}`);
 
 function eventRowHtml(x) {
   const ago = fmtAgo(Math.max(0, (Date.now() - eventTime(x)) / 1000));
@@ -71,7 +74,7 @@ function eventRowHtml(x) {
     const when = new Date(x.at * 1000);
     return `<tr><td><b>${esc(x.user || "—")}</b><div class="dim xs">${x.detail ? `${esc(x.detail)}` : ""}<span class="ev-when-sm">${x.detail ? " · " : ""}${esc(ago)}</span></div></td>
       <td data-status>${UI.chip(word, tone, { size: "slim" })}</td>
-      <td class="small ev-from"><span class="mono">${esc(x.ip || "—")}</span>${x.device || x.via ? ` <span class="dim xs">${esc([x.device, x.via && `via ${x.via}`].filter(Boolean).join(" · "))}</span>` : ""}</td>
+      <td class="small ev-from"><span class="mono">${esc(x.ip || "—")}</span>${x.device || x.via ? ` <span class="dim xs">${esc([x.device, signinVia(x)].filter(Boolean).join(" · "))}</span>` : ""}</td>
       <td class="dim xs mono nowrap" data-sm-hide title="${esc(fmtAt(when))}">${esc(ago)}</td></tr>`;
   }
   return `<tr><td><b>${esc(x.obj)}</b><div class="dim xs">${esc(x.ns)} · ${esc(x.kind)}<span class="ev-when-sm"> · ${esc(ago)}</span></div></td>
@@ -229,6 +232,6 @@ async function viewEvents() {
 // Node only (tests): the same names, for require(). The browser has no `module`.
 if (typeof module === "object" && module.exports) module.exports = {
   SIGNIN_WORDS, SIGNIN_GROUPS, EVENT_SINCE, eventTab, eventFilter, eventTime, eventTabs, eventSelect, eventFilterBar,
-  eventMatches, eventRowHtml, eventsCut, eventsRender, AUDIT_PAGE, AUDIT_RESULTS, AUDIT_SOURCES, auditFilter,
+  eventMatches, signinVia, eventRowHtml, eventsCut, eventsRender, AUDIT_PAGE, AUDIT_RESULTS, AUDIT_SOURCES, auditFilter,
   auditParams, auditCount, auditRowHtml, auditFilterBar, auditPager, viewAudit, viewEvents
 };

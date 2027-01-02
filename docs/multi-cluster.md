@@ -105,7 +105,7 @@ For each request, `_fleet_target` asks which cluster it is for:
 2. the `X-Homestead-Cluster` header - a row's action in All clusters;
 3. the `hs_cluster` query parameter - a console from such a row, since a
    WebSocket cannot send a header;
-4. the `homestead_cluster` cookie - the browser switched to that cluster.
+4. the `homestead_cluster` cookie (`__Host-homestead_cluster` over HTTPS) - the browser switched to that cluster.
 
 `_fleet_forward` checks the session here (and Cloudflare Access, if on),
 then `FLEET.forward` opens a connection to the member, sends the request with

@@ -54,7 +54,8 @@ class RelayedNameTests(unittest.TestCase):
     def test_no_local_account_can_have_a_relayed_persons_name(self):
         store = {"users": {}, "signing_key": "k" * 48}
         with mock.patch.object(auth, "_load", side_effect=lambda **kw: store), \
-                mock.patch.object(auth, "_save"), mock.patch.object(auth, "_hash", return_value="hash"):
+                mock.patch.object(auth, "_save", side_effect=store.update), \
+                mock.patch.object(auth, "_hash", return_value="hash"):
             auth.create_user("alice@office", "long-fixture-password")   # email-style names stay allowed
             for name in (self.relayed("alice", "operator"), self.relayed()):
                 with self.subTest(name=name), self.assertRaises(ValueError):

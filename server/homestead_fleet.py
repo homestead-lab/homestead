@@ -35,6 +35,7 @@ import urllib.request
 import homestead_audit as AUDIT_LOG
 import homestead_fetch as FETCH
 import homestead_icons as ICONS
+import homestead_cookies as COOKIES
 import homestead_names as NAMES
 import homestead_sessions as SESSIONS
 
@@ -44,7 +45,7 @@ VERSION = ""
 # What linked Homesteads say to each other. It goes up only when one would
 # misread the other.
 PROTOCOL = 1
-COOKIE = "homestead_cluster"
+COOKIE = COOKIES.CLUSTER
 CONFIG = "homestead-fleet"
 SECRET = "homestead-fleet-key"
 # How far apart two members' clocks may be, and so how long a signed request
@@ -370,6 +371,12 @@ def _ensure():
 
 def self_id():
     return _load()[0].get("self", "")
+
+
+def own_url():
+    """The address linked clusters reach this Homestead at; "" when it has no links."""
+    state = _load()[0]
+    return next((m.get("url") or "" for m in state.get("members", []) if m.get("id") == state.get("self")), "")
 
 
 def members():

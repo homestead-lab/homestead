@@ -11,6 +11,7 @@ refreshes a stale session; its cookie comes before the route's own.
 import homestead_alerts as ALERTS
 import homestead_api_keys as API_KEYS
 import homestead_auth as AUTH
+import homestead_cookies as COOKIES
 import homestead_fleet as FLEET
 import homestead_quiet_hours as QUIET
 import homestead_routes as MODULE_ROUTES
@@ -36,6 +37,14 @@ def signin(request, event, user, ok=True, detail=""):
 
 def session(token, max_age):
     return Cookie(AUTH.COOKIE, token, max_age=max_age)
+
+
+def signed_in(username, token, max_age):
+    """The cookies that sign username in. The session comes first: a linked
+    Homestead signing in here reads the first cookie only."""
+    browser = AUTH.known_browser(username)
+    return (session(token, max_age),
+            *((Cookie(AUTH.BROWSER_COOKIE, browser, max_age=AUTH.BROWSER_TTL),) if browser else ()))
 
 
 SIGNED_OUT = Cookie(AUTH.COOKIE, "", max_age=0)
@@ -66,28 +75,47 @@ def setup(request):
     signin(request, "setup", first, detail="the first administrator")
     remember = bool(b.get("remember"))
     return Reply(200, {"ok": True, "user": b.get("username")},
-                 cookies=(session(AUTH.issue_token(first, remember), AUTH.idle_ttl(remember)),))
+                 cookies=signed_in(first, AUTH.issue_token(first, remember), AUTH.idle_ttl(remember)))
 
 
 def login(request):
     connected(request)          # refused in-process before anything changes
     b = request.body
     tried = (b.get("username") or "").strip().lower()
+    if request.conn.cookies.get(AUTH.COOKIE) == COOKIES.TWO_SESSIONS and not request.conn.tls:
+        return Reply(409, {"error": COOKIES.CLEAR_THEM})     # over HTTPS the __Host- one it gets wins
     try:
         remember = bool(b.get("remember"))
-        tok = AUTH.login(b.get("username"), b.get("password"), request.addr, remember)
+        tok = AUTH.login(b.get("username"), b.get("password"), request.addr, remember,
+                         browser=request.conn.cookies.get(AUTH.BROWSER_COOKIE))
     except PermissionError as e:
         blocked = "too many" in str(e)
         signin(request, "signin-blocked" if blocked else "signin-failed", tried, ok=False, detail=str(e))
         return Reply(401, {"error": str(e)})
     signin(request, "signin", tried, detail="kept signed in" if remember else "")
-    return Reply(200, {"ok": True, "remember": remember, "user": (b.get("username") or "").strip().lower()},
-                 cookies=(session(tok, AUTH.idle_ttl(remember)),))
+    return Reply(200, {"ok": True, "remember": remember, "user": tried},
+                 cookies=signed_in(tried, tok, AUTH.idle_ttl(remember)))
 
 
 def logout(request):
-    signin(request, "signout", request.user)
+    who = connected(request).who()
+    if who and not who.get("fleet") and AUTH.end_session(who):
+        signin(request, "signout-everywhere", request.user, detail=AUTH.ENDED_EVERYWHERE)
+    else:
+        signin(request, "signout", request.user)
     return Reply(200, {"ok": True}, cookies=(SIGNED_OUT,))
+
+
+def recovery_sign_out(handler):
+    """While a paused data move holds every write, signing out clears this
+    browser's cookie and no more, as signing in then writes nothing. Called by
+    server.py's guard, before a session is read."""
+    if handler.headers.get("X-Homestead-Auth") != "1":
+        handler._send(403, {"error": "missing X-Homestead-Auth header"})
+        return True
+    handler._set_cookie("", max_age=0)
+    handler._send(200, {"ok": True, "recovery": True})
+    return True
 
 
 def save_preferences(request):
@@ -101,12 +129,13 @@ def password(request):
     connected(request)          # refused in-process before anything changes
     b = request.body
     try:
-        AUTH.change_password(request.user, b.get("old"), b.get("new"))
+        AUTH.change_password(request.user, b.get("old"), b.get("new"), request.addr,
+                             browser=request.conn.cookies.get(AUTH.BROWSER_COOKIE))
     except (PermissionError, ValueError) as error:
         signin(request, "password-failed", request.user, ok=False, detail=str(error))
         raise
     signin(request, "password", request.user)
-    return Reply(200, {"ok": True}, cookies=(session(AUTH.issue_token(request.user), AUTH.SESSION_TTL),))
+    return Reply(200, {"ok": True}, cookies=signed_in(request.user, AUTH.issue_token(request.user), AUTH.SESSION_TTL))
 
 
 def signout_everywhere(request):
@@ -160,8 +189,8 @@ def remove_user(request):
     return {"ok": True, "users": AUTH.list_users()}
 
 
-# The cookie only these routes set (homestead_routes.answer refuses it from any other).
-OWN_COOKIES = (AUTH.COOKIE,)
+# The cookies only these routes set (homestead_routes.answer refuses them from any other).
+OWN_COOKIES = (AUTH.COOKIE, AUTH.BROWSER_COOKIE)
 # Its routes and who may use them (homestead_routes.py). Setup and sign-in are
 # public paths: the guard lets them through before it reads a session.
 ROUTES = {

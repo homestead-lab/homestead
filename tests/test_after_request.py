@@ -231,10 +231,11 @@ class ThroughServer(ServerFixture):
             self.enterContext(mock.patch.object(S.SETUP_CODE, "first_admin", return_value="ada"))
         self.hook()
         secrets = ("Pw-0123456789", "SETUP-4F7Q-9KZD", "Old-pw-0123456", "New-pw-6543210", "hs_live_NEWKEYSECRET",
-                   "sessiontoken123")
+                   "sessiontoken123", "browsertoken123")
         with mock.patch.object(AUTH, "login", return_value="sessiontoken123"), \
                 mock.patch.object(AUTH, "create_user"), mock.patch.object(AUTH, "change_password"), \
                 mock.patch.object(AUTH, "issue_token", return_value="sessiontoken123"), \
+                mock.patch.object(AUTH, "known_browser", return_value="browsertoken123"), \
                 mock.patch.object(S.API_KEYS, "manage", return_value=(
                     {"ok": True, "secret": "hs_live_NEWKEYSECRET", "name": "ha"}, "key-made", "ha")):
             answers = [

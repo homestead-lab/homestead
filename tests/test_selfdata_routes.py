@@ -152,7 +152,7 @@ class SelfDataMove(Served):
         with mock.patch.object(server.AUTH, "issue_token", return_value="session-token") as issue:
             status, headers, _ = self.move()
         self.assertEqual(202, status)
-        issue.assert_called_once_with("ada", False, 1)
+        issue.assert_called_once_with("ada", False, 1, sid=None)
         age = server.AUTH.idle_ttl(False)
         self.assertEqual([f"{server.AUTH.COOKIE}=session-token; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}",
                           MOVE_COOKIE], cookies(headers))

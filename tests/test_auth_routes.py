@@ -36,8 +36,10 @@ def session(user="ada", role="viewer", stale=False, remember=False):
             "expires": 1700043200, "stale": stale}
 
 
-def cookie(value, age, tls=False):
-    return f"homestead_session={value}; Path=/; HttpOnly; SameSite=Strict{'; Secure' if tls else ''}; Max-Age={age}"
+def cookies(value, age, tls=False):
+    """The session cookie's lines: over TLS its __Host- name first, then the plain one."""
+    flags = f"Path=/; HttpOnly; SameSite=Strict{'; Secure' if tls else ''}; Max-Age={age}"
+    return [f"{prefix}homestead_session={value}; {flags}" for prefix in (("__Host-", "") if tls else ("",))]
 
 
 class Answer:
@@ -70,12 +72,14 @@ class Routes(unittest.TestCase):
         self.sessions = {}
         self.issued = []
 
-        def issue(user, remember=False, started=None, identity=None):
+        def issue(user, remember=False, started=None, identity=None, sid=None):
             self.issued.append((user, remember, started))
             return f"tok{len(self.issued)}"
 
         self.enterContext(mock.patch.object(AUTH, "verify_token", lambda token, force=False: self.sessions.get(token)))
         self.enterContext(mock.patch.object(AUTH, "issue_token", issue))
+        self.enterContext(mock.patch.object(AUTH, "known_browser", lambda username: ""))     # tests/test_signin_limits.py
+        self.ended = self.enterContext(mock.patch.object(AUTH, "end_session", return_value=False))
         self.enterContext(mock.patch.object(AUTH, "needs_setup", lambda: False))
         self.enterContext(mock.patch.object(FLEET, "members", lambda: [{"id": "m1", "name": "Office", "handle": "office"}]))
 
@@ -127,10 +131,10 @@ class SignInAndSessions(Routes):
                         mock.patch.object(AUTH, "login", return_value="tok-in") as login:
                     a = self.send("POST", "/api/auth/login", {"username": " Ada ", "password": "Pw-0123456789",
                                                                "remember": remember}, tls=tls)
-                    login.assert_called_once_with(" Ada ", "Pw-0123456789", ADDR, remember)
+                    login.assert_called_once_with(" Ada ", "Pw-0123456789", ADDR, remember, browser=None)
                     self.assertEqual(200, a.status)
                     self.assertEqual({"ok": True, "remember": remember, "user": "ada"}, a.body)
-                    self.assertEqual([cookie("tok-in", age, tls)], a.cookies)
+                    self.assertEqual(cookies("tok-in", age, tls), a.cookies)
                     self.assertEqual("no-store", a.header("Cache-Control"))
                     self.assertEqual(self.row("signin", "ada", detail=detail), self.history()[0])
 
@@ -161,26 +165,26 @@ class SignInAndSessions(Routes):
         headers = self.access()
         with mock.patch.object(AUTH, "login", return_value="tok-in") as login:
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"}, headers=headers)
-        login.assert_called_once_with("ada", "p", "203.0.113.9", False)
+        login.assert_called_once_with("ada", "p", "203.0.113.9", False, browser=None)
         self.assertEqual(200, a.status)
-        self.assertEqual({**self.row("signin", "ada", via="Cloudflare"), "ip": "203.0.113.9"}, self.history()[0])
+        self.assertEqual({**self.row("signin", "ada", via="Cloudflare"), "ip": "203.0.113.9", "peer": ADDR}, self.history()[0])
         with mock.patch.object(SETUP_CODE, "first_admin") as first:
             a = self.send("POST", "/api/auth/setup", {"username": "ada", "password": "p"}, headers=headers)
         self.assertEqual(403, a.status)
         first.assert_not_called()
 
-    def test_the_sign_in_limit_counts_the_address_that_signs_in(self):
+    def test_the_sign_in_limit_counts_who_signs_in(self):
         """The real limiter, not a mocked message: a full count for an address
-        blocks it before any password work; through Access it is Cloudflare's
-        address that is counted, not the proxy's."""
+        blocks it before any password work; through Access it is the person
+        who is counted, not the proxy's address."""
         headers = self.access()
         now = time.time()
-        AUTH._attempts["ip:203.0.113.9"] = [now] * AUTH.MAX_ATTEMPTS
+        AUTH._attempts["ip:access-email:ada@example.com"] = [now] * AUTH.MAX_ATTEMPTS
         with mock.patch.object(AUTH, "_load", side_effect=AssertionError("no store read when blocked")):
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"}, headers=headers)
         self.assertEqual((401, {"error": "too many attempts — wait a few minutes"}, []), (a.status, a.body, a.cookies))
         self.assertEqual({**self.row("signin-blocked", "ada", ok=False, detail="too many attempts — wait a few minutes",
-                                     via="Cloudflare"), "ip": "203.0.113.9"}, self.history()[0])
+                                     via="Cloudflare"), "ip": "203.0.113.9", "peer": ADDR}, self.history()[0])
         AUTH._attempts.clear()
         AUTH._attempts[f"ip:{ADDR}"] = [now] * AUTH.MAX_ATTEMPTS
         with mock.patch.object(AUTH, "_shared_attempt", lambda *a, **k: None), \
@@ -188,7 +192,7 @@ class SignInAndSessions(Routes):
                 mock.patch.object(AUTH, "ITERATIONS", 1000):
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"}, headers=headers)
             self.assertEqual((401, {"error": "incorrect username or password"}), (a.status, a.body))
-            self.assertIn("ip:203.0.113.9", AUTH._attempts)
+            self.assertIn("ip:access-email:ada@example.com", AUTH._attempts)
             a = self.send("POST", "/api/auth/login", {"username": "ada", "password": "p"})
             self.assertEqual((401, {"error": "too many attempts — wait a few minutes"}), (a.status, a.body))
 
@@ -236,7 +240,7 @@ class SignInAndSessions(Routes):
                     first.assert_called_once_with(body, ADDR, UA)
                     self.assertEqual((200, {"ok": True, "user": "Ada"}), (a.status, a.body))
                     self.assertEqual([("ada", remember, None)], self.issued)
-                    self.assertEqual([cookie("tok1", age, tls)], a.cookies)
+                    self.assertEqual(cookies("tok1", age, tls), a.cookies)
                     self.assertEqual(self.row("setup", "ada", detail="the first administrator"), self.history()[0])
         self.assertNotIn("SETUP-4F7Q", (Path(self.dir) / SIGNINS.FILE).read_text())
 
@@ -261,13 +265,21 @@ class SignInAndSessions(Routes):
             with self.subTest(tls=tls):
                 token = self.signed_in()
                 a = self.send("POST", "/api/auth/logout", {}, token=token, tls=tls)
-                self.assertEqual((200, {"ok": True}, [cookie("", 0, tls)]), (a.status, a.body, a.cookies))
+                self.assertEqual((200, {"ok": True}, cookies("", 0, tls)), (a.status, a.body, a.cookies))
                 self.assertEqual(self.row("signout", "ada"), self.history()[0])
                 with mock.patch.object(AUTH, "logout_everywhere") as everywhere:
                     a = self.send("POST", "/api/auth/signout-everywhere", {}, token=token, tls=tls)
                 everywhere.assert_called_once_with("ada")
-                self.assertEqual((200, {"ok": True}, [cookie("", 0, tls)]), (a.status, a.body, a.cookies))
+                self.assertEqual((200, {"ok": True}, cookies("", 0, tls)), (a.status, a.body, a.cookies))
                 self.assertEqual(self.row("signout-everywhere", "ada"), self.history()[0])
+
+    def test_logout_ends_the_session_it_came_with(self):
+        self.send("POST", "/api/auth/logout", {}, token=self.signed_in())
+        self.ended.assert_called_once_with(self.sessions["s-ada"])
+        self.ended.reset_mock()
+        a = self.send("POST", "/api/auth/logout", {}, headers=self.relayed())
+        self.assertEqual(200, a.status)
+        self.ended.assert_not_called()      # a linked Homestead's person has no session here
 
     def test_session_routes_need_someone_signed_in(self):
         for method, path in (("POST", "/api/auth/logout"), ("POST", "/api/auth/signout-everywhere"),
@@ -288,10 +300,10 @@ class SignInAndSessions(Routes):
             with self.subTest(tls=tls), mock.patch.object(AUTH, "change_password") as change:
                 a = self.send("POST", "/api/auth/password", {"old": "Old-pw-0123456", "new": "New-pw-6543210"},
                               token=self.signed_in(), tls=tls)
-                change.assert_called_once_with("ada", "Old-pw-0123456", "New-pw-6543210")
+                change.assert_called_once_with("ada", "Old-pw-0123456", "New-pw-6543210", ADDR, browser=None)
                 self.assertEqual((200, {"ok": True}), (a.status, a.body))
                 self.assertEqual([("ada", False, None)], self.issued)
-                self.assertEqual([cookie("tok1", AUTH.SESSION_TTL, tls)], a.cookies)
+                self.assertEqual(cookies("tok1", AUTH.SESSION_TTL, tls), a.cookies)
                 self.assertEqual(self.row("password", "ada"), self.history()[0])
         self.assertNotIn("pw-", (Path(self.dir) / SIGNINS.FILE).read_text())
 
@@ -310,9 +322,9 @@ class SignInAndSessions(Routes):
             a = self.send("POST", "/api/auth/password", {"old": "a", "new": "b"}, token=token)
         self.assertEqual(200, a.status)
         self.assertEqual([("ada", True, 1700000000), ("ada", False, None)], self.issued)
-        self.assertEqual([cookie("tok1", KEPT), cookie("tok2", AUTH.SESSION_TTL)], a.cookies)
+        self.assertEqual(cookies("tok1", KEPT) + cookies("tok2", AUTH.SESSION_TTL), a.cookies)
         a = self.send("POST", "/api/auth/logout", {}, token=token, tls=True)
-        self.assertEqual([cookie("tok3", KEPT, True), cookie("", 0, True)], a.cookies)
+        self.assertEqual(cookies("tok3", KEPT, True) + cookies("", 0, True), a.cookies)
 
     def test_state_for_nobody_a_session_and_a_relayed_person(self):
         fixed = {"session_max_days": AUTH.ABSOLUTE_TTL // 86400, "roles": list(AUTH.ROLES)}

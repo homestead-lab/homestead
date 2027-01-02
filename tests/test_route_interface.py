@@ -366,6 +366,7 @@ class Answering(unittest.TestCase):
 
 # Each of Homestead's cookies, the one module that may set it, and one it sets (#936).
 OWNED = (("homestead_session", "homestead_auth_routes", C("homestead_session", "t", max_age=60)),
+         ("homestead_browser", "homestead_auth_routes", C("homestead_browser", "t", max_age=60)),
          ("homestead_cluster", "homestead_fleet_routes", C("homestead_cluster", "node1", max_age=2592000)),
          ("homestead-data-move", "homestead_self_data_server",
           C("homestead-data-move", "t", "/api/self/data/handoff/", 86400)))
@@ -398,7 +399,7 @@ class CookieOwners(unittest.TestCase):
                 with self.subTest(cookie=name, tls=tls):
                     handler = self.send(cookie, module, tls)
                     self.assertEqual((200, {"ok": True}, "application/json"), handler._send.call_args.args)
-                    self.assertEqual([("Set-Cookie", ROUTES.cookie_header(cookie, tls))], handler._extra_headers)
+                    self.assertEqual([("Set-Cookie", line) for line in ROUTES.cookie_lines(cookie, tls)], handler._extra_headers)
 
     def test_a_cookie_from_another_module_is_refused(self):
         for name, owner, cookie in OWNED:
