@@ -42,6 +42,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 import homestead_logsearch as LOGSEARCH
+import homestead_log_view as LOG_VIEW
 import homestead_shared as SHARED
 
 EVERY = 60                      # seconds between reads
@@ -71,7 +72,7 @@ _cursors = {}                   # (ns, pod, container) -> (last stamp read, when
 _restarts = {}                  # (ns, pod, container) -> restarts when last read; leader memory only
 _last = {"at": 0.0, "facts": None}
 _started = []
-_inflight = {"round": 0, "preview": 0}   # reads still running, by who started them
+_inflight = {"round": 0, "preview": 0, "shown": 0}   # reads still running, by who started them ("shown": a viewer's try)
 _inflight_lock = threading.Lock()
 _bound = {"dir": None, "workloads": None, "read": None, "is_leader": None, "beat": None,
           "withdraw": None, "note": None}
@@ -292,7 +293,7 @@ def matching(lines, query, regex, case, limit=REGEX_SECONDS):
 def leftover_reads():
     """Reads still running, left by a round or a preview whose time ran out."""
     with _inflight_lock:
-        return _inflight["round"] + _inflight["preview"]
+        return sum(_inflight.values())
 
 
 def _submit(pool, kind, fn, *args):
@@ -598,26 +599,33 @@ def start():
     _started[0].start()
 
 
-def preview(body, now=None):
+def preview(body, now=None, role="admin", who=""):
     """What a rule would have done over the last hour: counts per minute and
     the minutes over its threshold. No lines. Takes log search's one-at-a-time
-    limit; reads PREVIEW_BYTES per container, several at once."""
+    limit; reads PREVIEW_BYTES per container, several at once. Below the role
+    that may edit apps it counts the lines as that role reads them, without
+    system namespaces (homestead_log_view), and looks at nothing else; when
+    putting them so takes too long, the newest are counted (capped)."""
     body = {k: v for k, v in (body if isinstance(body, dict) else {}).items() if k != "id"}
-    workloads = _workloads()
+    workloads, as_written = _workloads(), LOG_VIEW.reads_as_written(role)
+    if not as_written:
+        workloads = LOG_VIEW.viewable(workloads, role)[0]
     rule = validate(body, _apps(workloads), named=False)
     now = time.time() if now is None else now
+    kind = "preview" if as_written else "shown"
 
     def one(target):
         ns, _app, pod, container = target
         return _read(ns, pod, container, 3600, PREVIEW_BYTES)
 
-    with LOGSEARCH.exclusive():
-        if _inflight["preview"]:
+    with LOGSEARCH.exclusive(None if as_written else who or ""):
+        if _inflight[kind]:
             raise ValueError("An earlier try is still reading logs. Try again in a moment.")
         stamps, found, unread, capped = [], [], set(), set()
+        until = None                   # when half the time is spent: the rest is for the matching
         targets = LOGSEARCH.targets(workloads, rule["apps"])[:MAX_CONTAINERS]
         pool = ThreadPoolExecutor(max_workers=PREVIEW_WORKERS)
-        futures = [(t, _submit(pool, "preview", one, t)) for t in targets]
+        futures = [(t, _submit(pool, kind, one, t)) for t in targets]
         finished, _ = wait([f for _, f in futures], timeout=PREVIEW_BUDGET)
         pool.shutdown(wait=False, cancel_futures=True)
         for (ns, app, _pod, _container), future in futures:
@@ -630,13 +638,19 @@ def preview(body, now=None):
                 continue
             if len(text) >= PREVIEW_BYTES:
                 capped.add(app)
-            for raw in text.splitlines():
+            until = until or time.monotonic() + PREVIEW_SECONDS / 2
+            for raw in reversed(text.splitlines()):
+                if not as_written and time.monotonic() > until:
+                    capped.add(app)
+                    break
                 stamp = LOGSEARCH._STAMP.match(raw)
                 if stamp:
                     stamps.append(stamp.group(1))
-                    found.append(stamp.group(2)[:LOGSEARCH.MAX_LINE])
+                    line = stamp.group(2) if as_written else LOG_VIEW.line(stamp.group(2))
+                    found.append(line[:LOGSEARCH.MAX_LINE])
         try:
-            hits = matching(found, rule["query"], rule["regex"], rule["case"], PREVIEW_SECONDS)
+            hits = matching(found, rule["query"], rule["regex"], rule["case"],
+                            PREVIEW_SECONDS if as_written else PREVIEW_SECONDS / 2)
         except TooSlow:
             raise ValueError(f"trying it on the last hour took more than {PREVIEW_SECONDS} seconds. Too many lines, "
                              "or too slow an expression: try plain text, or a simpler expression") from None
@@ -662,5 +676,5 @@ ROUTES = {
     ("POST", "/api/logalerts"): ("operator", lambda request: save(_body(request))),
     ("POST", "/api/logalerts/delete"): ("operator", lambda request: delete(_body(request).get("id"))),
     ("POST", "/api/logalerts/pause"): ("operator", lambda request: _pause(_body(request))),
-    ("POST", "/api/logalerts/preview"): ("viewer", lambda request: preview(_body(request))),
+    ("POST", "/api/logalerts/preview"): ("viewer", lambda request: preview(_body(request), role=request.role, who=request.user)),
 }

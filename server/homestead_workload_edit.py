@@ -9,6 +9,7 @@ still applies; read and replace the names defined here, here.
 import hashlib
 import copy
 import re
+from collections import Counter
 import time
 import homestead_uptime as UPTIME
 import urllib.error
@@ -17,12 +18,14 @@ import homestead_env_secrets as ENVSEC
 import homestead_restructure as RESTRUCTURE
 import homestead_affinity as AFFINITY
 import homestead_failover as FAILOVER
+import homestead_log_view as LOG_VIEW
 import homestead_memory as MEMORY
 import homestead_place as PLACE
 import homestead_priority as PRIORITY
 import homestead_group_tiers as GROUPS
 import homestead_start_order as START_ORDER
 import homestead_storage_classes as STORAGE_CLASSES
+import homestead_value_masks as MASKS
 
 
 def seed_configs(ns, dep):
@@ -62,6 +65,92 @@ def seed_configs(ns, dep):
     return found
 
 
+PLACEHOLDER = f"holds {MASKS.HIDDEN}, which stands for a hidden value and can't be saved. Type the real value."
+
+
+def _masked(value):
+    """Whether a value, or any text in a map or list, holds a placeholder:
+    a hidden address, password or token, or a masked value."""
+    return MASKS.has_stripped(value) or any(MASKS.HIDDEN in text for text in _texts(value))
+
+
+def unhidden(value, stored, what, shown=lambda stored: LOG_VIEW.named("", stored), file=False):
+    """value, or what is stored when value is that as a role that may not
+    save the form reads it (an address with its login hidden; for a viewer,
+    shown(stored)): sent back unchanged, it is kept. Any other placeholder
+    is refused: saved, it would replace the login, password or token. A
+    file that holds such text itself may be changed around it."""
+    if value == stored or not isinstance(value, str) or not _masked(value):
+        return value
+    if isinstance(stored, str) and value in (MASKS.strip_url_secrets(stored), shown(stored)):
+        return stored
+    if file and isinstance(stored, str) and _only_its_own(value, stored, (MASKS.strip_url_secrets(stored), shown(stored))):
+        return value
+    raise ValueError(f"{what} {PLACEHOLDER}")
+
+
+def _only_its_own(value, stored, copies):
+    """Whether every line of value that holds a placeholder is a line of the
+    stored file as it is, and none that hides something in a copy of it."""
+    own = Counter(stored.splitlines())
+    hiding = {line for copy_ in copies for line in Counter(copy_.splitlines()) - own}
+    lines = [line for line in value.splitlines() if _masked(line)]
+    return bool(lines) and all(line in own and line not in hiding for line in lines)
+
+
+def _unhidden_config(ns, dep, cfg):
+    """cfg with unhidden() of every environment value and logo address it
+    sends, against what the app holds now: a container's plain values and
+    those in the app's own Secret (read only when a value holds a mask at
+    all). A copy where anything changes; the caller's is left alone."""
+    if not _masked(cfg):
+        return cfg
+    cfg = copy.deepcopy(cfg)
+    held = (dep["metadata"].get("annotations") or {}).get(NAMES.key("icon"))
+    source = (dep["metadata"].get("annotations") or {}).get(NAMES.key("icon-source"), held)
+    if "icon" in cfg:
+        shown = cfg["icon"]
+        cfg["icon"] = unhidden(shown, held, "the logo's address")
+        if "icon_source" in cfg or shown != cfg["icon"]:
+            cfg["icon_source"] = unhidden(cfg.get("icon_source", source), source, "the logo's address")
+    changes = cfg.get("containers") if "containers" in cfg else [
+        {"original_name": cfg.get("container_name"), "env": cfg.get("env")}] if "env" in cfg else []
+    changes = [change for change in changes if isinstance(change, dict) and isinstance(change.get("env"), dict)
+               and _masked(change["env"])] if isinstance(changes, list) else []
+    containers = dep["spec"]["template"]["spec"].get("containers") or []
+    kept = (ENVSEC.values(ns, dep, L.kget) or {}) if changes else {}
+    for change in changes:
+        name = "" if change.get("new") is True else str(change.get("original_name") or change.get("name") or
+                                                        (containers[0].get("name") if containers else ""))
+        container = next((c for c in containers if c.get("name") == name), {})
+        plain = {item.get("name"): item.get("value") for item in container.get("env") or [] if "valueFrom" not in item}
+        stored = dict(plain)
+        stored.update(kept.get(name) or {})
+        for key, value in change["env"].items():
+            if value == ENVSEC.MASK and key not in plain:
+                continue                     # kept in the Secret, or refused, as its container is built
+            change["env"][key] = unhidden(value, stored.get(key), f"{name or change.get('name')}: {key}",
+                                          lambda held, key=key: LOG_VIEW.variable(key, held))
+    return cfg
+
+
+def _texts(node):
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, (dict, list)):
+        for item in node.values() if isinstance(node, dict) else node:
+            yield from _texts(item)
+
+
+def _refuse_placeholders(current, proposed):
+    """No field of the app is saved as a placeholder (_masked()) that the
+    app does not hold now."""
+    held = set(_texts(current))
+    for text in _texts(proposed):
+        if text not in held and _masked(text):
+            raise ValueError(f"a value {PLACEHOLDER}")
+
+
 def _prepare_seed_configs(ns, dep, requested):
     """Validate and copy wired ConfigMaps without changing the cluster."""
     if not requested:
@@ -88,7 +177,8 @@ def _prepare_seed_configs(ns, dep, requested):
         for key, value in values.items():
             if key not in data:
                 raise ValueError("seed config key no longer exists")
-            data[key] = value
+            data[key] = unhidden(value, data[key], f"seed file {key}", lambda held, key=key: LOG_VIEW.named(key, held),
+                                 file=True)
         prepared.append((f"/api/v1/namespaces/{ns}/configmaps/{cm_name}", cm))
     return prepared
 
@@ -558,6 +648,7 @@ def prepare_edit(cfg, current=None):
     ns, name = cfg["ns"], cfg["name"]
     ENVSEC.refuse_unread(cfg)
     dep = copy.deepcopy(current if current is not None else L.kget(f"/apis/apps/v1/namespaces/{ns}/deployments/{name}"))
+    before, cfg = copy.deepcopy(dep), _unhidden_config(ns, dep, cfg)
     # What the pods were made from: an edit that leaves it alone (a logo, a
     # group, how it is monitored) changes the Deployment, never its pods.
     template_before = _pod_template(dep)
@@ -705,6 +796,7 @@ def prepare_edit(cfg, current=None):
     if _pod_template(dep) != template_before:
         dep["spec"]["template"].setdefault("metadata", {}).setdefault("annotations", {})[
             NAMES.key("editedAt")] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    _refuse_placeholders(before, [dep, pending_claims])
     workload_name = L.dns_label(cfg.get("workload_name") or name, "workload name")
     return {"deployment": dep, "claims": pending_claims, "seeds": seeds, "name": workload_name}
 

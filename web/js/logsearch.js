@@ -33,7 +33,7 @@ function logSearchGaps(d) {
   const gaps = [];
   if (d.skipped_pods) gaps.push(`${d.skipped_pods} more container${d.skipped_pods === 1 ? " was" : "s were"} not searched. Choose an app to search ${d.skipped_pods === 1 ? "it" : "them"}`);
   if ((d.capped || []).length) gaps.push(`Only the newest output of ${d.capped.join(", ")} was searched. Choose a shorter time. ${d.capped.length === 1 ? "It" : "They"} wrote more than Homestead reads at once`);
-  if ((d.cut || []).length) gaps.push(`${d.cut.join(", ")} ${d.cut.length === 1 ? "was" : "were"} only partly searched. Try plain text or a simpler expression. The expression took more than ${d.cut_seconds} seconds, so the newest lines were searched first`);
+  if ((d.cut || []).length) gaps.push(`This shows the first part only: the search reached its limit of ${d.cut_seconds} seconds. Not fully searched, newest lines first: ${d.cut.join(", ")}. Choose one app, a shorter time or, for an expression, a simpler one`);
   if ((d.errors || []).length) gaps.push(`These could not be read: ${d.errors.slice(0, 4).join("; ")}${d.errors.length > 4 ? ` and ${d.errors.length - 4} more` : ""}`);
   return gaps;
 }

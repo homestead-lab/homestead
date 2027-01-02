@@ -48,6 +48,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import time
 
 from homestead_fetch import Cut
+import homestead_log_view as LOG_VIEW
 import homestead_outage as OUTAGE
 import homestead_shared as SHARED
 
@@ -642,6 +643,6 @@ def overview():
 
 # Its routes and who may use them (homestead_routes.py).
 ROUTES = {
-    ("GET", "/api/uptime"): ("viewer", lambda request: overview()),
+    ("GET", "/api/uptime"): ("viewer", lambda request: LOG_VIEW.for_role(request.role, overview())),
     ("POST", "/api/uptime/setting"): ("operator", lambda request: save_setting(request.body)),
 }
