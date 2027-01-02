@@ -16,6 +16,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import homestead_alerts as ALERTS
+import homestead_expiry as EXPIRY
+import homestead_forecast as FORECAST
 import homestead_host_os as HOSTOS
 import homestead_os_canary as CANARY
 import homestead_vips as VIPS
@@ -271,6 +273,42 @@ class RaisedAlertTests(unittest.TestCase):
         self.look(END - 10, self.waiting({"node-a": 4}), "hostos")
         self.assertEqual(0, ALERTS.active()[0]["announced"], "still in its hold")
         self.assertEqual("go", self.watch(END)[0], "the others need not wait for it to settle")
+
+    # ---- an expiry date coming closer is time passing, not the update
+
+    def expiring(self, days):
+        """The alert homestead_expiry.alert_facts gives for a certificate expiring in this many days."""
+        critical = days <= EXPIRY.CRITICAL_DAYS
+        return [{"key": "expiry:certificate:lab/web-tls", "category": "outage" if critical else "degraded",
+                 "severity": "critical" if critical else "degraded", "title": f"Certificate web-tls expires in {days} days",
+                 "signals": {"nearness": EXPIRY.nearness(days)}}]
+
+    def test_an_expiry_alert_from_before_the_check_growing_nearer_does_not_stop_it(self):
+        self.looks(T - 300, T - 200, self.expiring(EXPIRY.CRITICAL_DAYS + 3), "expiry")
+        self.assertGreater(ALERTS.active()[0]["announced"], 0, "raised before the check")
+        self.looks(T + 3600, T + 3700, self.expiring(EXPIRY.CRITICAL_DAYS), "expiry")
+        self.assertIn("worsened", [e["phase"] for e in ALERTS.log(limit=5)["alerts"]], "the store calls it worse")
+        self.assertEqual("wait", self.watch(T + 3700)[0])
+        self.looks(END - 100, END, self.expiring(EXPIRY.CRITICAL_DAYS), "expiry")
+        self.assertEqual("go", self.watch(END)[0])
+
+    def test_an_expiry_alert_raised_during_the_check_still_stops_it(self):
+        self.look(T - 300, [], "expiry")
+        self.looks(T + 100, T + 400, self.expiring(EXPIRY.CRITICAL_DAYS + 3), "expiry")
+        verdict, words = self.watch(T + 400)
+        self.assertEqual("stop", verdict)
+        self.assertIn("an alert was raised while the canary soaked: Certificate web-tls expires", words)
+
+    def test_a_storage_forecast_that_grows_worse_still_stops_it(self):
+        # How soon a disk fills also depends on how fast it grows, which an update can change.
+        def filling(days):
+            return [{"key": "forecast:disk:node-a:/var", "category": "degraded", "severity": "degraded",
+                     "title": f"Disk /var fills up in about {days} days", "signals": {"nearness": FORECAST.nearness(days)}}]
+        self.looks(T - 300, T - 200, filling(10), "forecast")
+        self.looks(T + 3600, T + 3700, filling(5), "forecast")
+        verdict, words = self.watch(T + 3700)
+        self.assertEqual("stop", verdict)
+        self.assertIn("an alert got worse while the canary soaked: Disk /var fills up", words)
 
     def test_a_bad_kernel_alert_in_the_same_category_still_stops_it(self):
         self.look(T - 300, [], "validated")

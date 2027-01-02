@@ -7,9 +7,9 @@ first. Once it is updated and restarted the run waits, checking it at each
 step, and goes on to the other hosts only after the run's wait (its "wait",
 chosen in the settings, #1652; SOAK, a day, for a soak saved before) in which
 the checks kept passing and no degraded or critical alert was raised or got
-worse (other than the run's own and a host's waiting security updates, which
-are what it installs). A check that fails stops the run, so the other hosts
-stay on what they run.
+worse (other than the run's own, a host's waiting security updates, which are
+what it installs, and an expiry date coming closer). A check that fails stops
+the run, so the other hosts stay on what they run.
 
 "Raised" is what the bell, push and the alert webhook were told: the alert
 log (#1526). A condition still inside its hold was told to nobody, and one
@@ -203,6 +203,14 @@ def _counted(row):
     return not str(row.get("key") or "").startswith(OWN) and not waiting_updates(row)
 
 
+def _nearer(entry):
+    """An expiry alert (homestead_expiry) grown worse: its date is fixed, so
+    only the days passing made it worse, not the update. Raised during the wait,
+    it still counts. A storage forecast is not one: how fast a disk fills is
+    part of it, and an update can change that."""
+    return entry.get("phase") == "worsened" and str(entry.get("key") or "").startswith("expiry:")
+
+
 def new_alerts(since, entries=None, after=None):
     """Degraded or critical conditions raised, or grown worse, since the
     soak began, from the alert log: also one that began before the soak, and
@@ -213,7 +221,7 @@ def new_alerts(since, entries=None, after=None):
     entries' whole seconds."""
     return [e for e in (_log() if entries is None else entries)
             if e.get("phase") in ("raised", "worsened") and e.get("severity") in SERIOUS
-            and not e.get("event") and _counted(e)
+            and not e.get("event") and _counted(e) and not _nearer(e)
             and (int(e.get("id") or 0) > after if after is not None else int(e.get("at") or 0) >= int(since))]
 
 
