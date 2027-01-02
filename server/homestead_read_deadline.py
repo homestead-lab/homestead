@@ -23,6 +23,7 @@ The deadline is the request thread's own. Background loops, other POST and
 DELETE requests (whose writes and waits keep their own timeouts), the console
 and shell connections and a download's stream have none, and a read on a
 thread with none keeps its own timeout, as before."""
+import contextlib
 import threading
 import time
 
@@ -140,3 +141,17 @@ def allows(seconds):
     """Whether a pause of seconds (a 429's Retry-After) ends before the deadline."""
     left = remaining()
     return left is None or seconds < left
+
+
+@contextlib.contextmanager
+def outside():
+    """Time spent in here waits on someone else's server (GitHub's releases, a
+    chart index), not on the cluster, so it does not use up the request's time
+    for its Kubernetes reads. Also a decorator: @outside() on a function that
+    makes none. Such a fetch needs a limit of its own."""
+    left = remaining()
+    try:
+        yield
+    finally:
+        if left is not None and remaining() is not None:    # lifted or ended meanwhile: still none
+            _local.until = clock() + left

@@ -36,6 +36,7 @@ import homestead_cache as CACHE
 import homestead_cordon as CORDON
 import homestead_fetch as FETCH
 import homestead_forced as FORCED
+import homestead_read_deadline as DEADLINE
 import homestead_helm as HELM
 import homestead_job_kinds as JOB_KINDS
 import homestead_cancel_rerun as RERUN
@@ -133,6 +134,7 @@ def next_step(current, available):
     return max(following, key=parse) if following else None
 
 
+@DEADLINE.outside()
 def releases(kind, force=False):
     """Published releases, stable only, cached for half a day: ([versions], error)."""
     cached = _releases.get(kind)
