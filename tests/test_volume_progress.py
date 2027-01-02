@@ -117,6 +117,22 @@ class VolumesListTests(unittest.TestCase):
         vol["status"]["conditions"] = [{"type": "Scheduled", "status": "False"}]
         self.assertFalse(waiting())
 
+    def test_degraded_during_cleanup_is_not_already_transferring(self):
+        eng = engine("disk")
+        eng["status"].update(currentState="running", replicaModeMap={"source": "RW"},
+                             purgeStatus={"source": {"isPurging": True, "progress": 21}})
+        target = {"metadata": {"name": "target"}, "status": {"currentState": "running"},
+                  "spec": {"volumeName": "disk", "nodeID": "two", "active": True, "lastFailedAt": "then",
+                           "rebuildRetryCount": 3, "desireState": "running"}}
+        row = self.serve([lh_volume("disk")], [eng], replicas=[target])["disk"]
+        self.assertIn("Snapshot cleanup", row["health_reason"])
+        self.assertIsNone(row["rebuild"])
+        self.assertEqual(21, row["snapshot_cleanup"]["percent"])
+        self.assertEqual("then", row["copies"][0]["last_failed_at"])
+        self.assertEqual(3, row["copies"][0]["retry_count"])
+        eng["status"].pop("purgeStatus")
+        self.assertNotIn("is rebuilding", self.serve([lh_volume("disk")], [eng])["disk"]["health_reason"])
+
     def test_snapshot_badge_counts_ready_entries_per_volume(self):
         def snap(name, **status):
             return {"metadata": {"name": name}, "spec": {"volume": "a"}, "status": status}

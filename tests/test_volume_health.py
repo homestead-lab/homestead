@@ -40,7 +40,7 @@ class VolumeHealthReasonTests(unittest.TestCase):
         self.assertEqual("insufficient storage", scheduling)
 
     def test_a_rebuilding_volume_says_it_is_still_usable(self):
-        reason, _, _ = STORAGE._volume_health_reason(volume(robustness="degraded"))
+        reason, _, _ = STORAGE._volume_health_reason(volume(robustness="degraded"), {"rebuild": {"pct": 0}})
 
         self.assertIn("rebuilding", reason)
         self.assertIn("readable and writable", reason)

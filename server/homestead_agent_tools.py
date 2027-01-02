@@ -226,6 +226,42 @@ VOLUME_FIELDS = ("namespace", "pvc_name", "name", "size_gb", "actual_gb", "used_
                  "replicas", "storage_class", "access_modes", "attached_to", "used_by", "health_reason")
 
 
+def _volume_activity(row):
+    """Reuse the volume page's observations. No new cluster reads or guessed transfers."""
+    keys = ("rebuild_waiting", "degraded_since", "copies_short", "pending_snapshots",
+            "rebalancing", "scheduling_error", "recovery_block")
+    out = {k: row[k] for k in keys if row.get(k)}
+    cleanup = row.get("snapshot_cleanup") or {}
+    if cleanup.get("active") or cleanup.get("errors"):
+        out["snapshot_cleanup"] = {"active": bool(cleanup.get("active")), "percent": cleanup.get("percent"),
+                                   "error_count": len(cleanup.get("errors") or [])}
+    queue = row.get("snapshot_queue")
+    if queue:
+        counts = {}
+        for item in queue.get("items", []):
+            state = item["state"]
+            counts[state] = counts.get(state, 0) + 1
+        out["snapshot_queue"] = {"paused": queue.get("paused", False), "counts": counts}
+    for op in ("rebuild", "restore"):
+        meter = row.get(op)
+        if meter:
+            out[op] = {"percent": meter.get("pct"), "error": bool(meter.get("error"))}
+    failure = row.get("rebuild_failure")
+    if failure:
+        out["rebuild_history"] = {k: failure[k] for k in ("count", "last", "retries", "interruptions") if k in failure}
+    if row.get("rebuild_pause"):
+        out["rebuild_paused"] = True
+    if not out and row.get("robustness") not in ("degraded", "faulted"):
+        return None
+    copies = row.get("copies")
+    fields = ("node", "disk", "whole", "state", "rebuilding", "pending_rebuild", "retry_count", "last_failed_at")
+    out["copies"] = None if copies is None else [{k: c[k] for k in fields if k in c} for c in copies]
+    if copies is not None:
+        out["complete_hosts"] = sorted({c["node"] for c in copies if c.get("whole") and c.get("node")})
+        out["rebuilding_on"] = sorted({c["node"] for c in copies if c.get("rebuilding") and c.get("node")})
+    return out
+
+
 def _volumes(args, ctx):
     """Every volume in a line each - the page's rows carry far more than an
     agent can take in one answer; name one for all of its fields."""
@@ -235,9 +271,16 @@ def _volumes(args, ctx):
     ns, name = args.get("namespace"), args.get("name")
     rows = [r for r in rows if (not ns or r.get("namespace") == ns)
             and (not name or name in (r.get("pvc_name"), r.get("name")))]
-    if name:
-        return rows
-    return [{k: r.get(k) for k in VOLUME_FIELDS if r.get(k) not in (None, "", [])} for r in rows]
+    result = []
+    for row in rows:
+        activity = _volume_activity(row)
+        if args.get("activity_only") and not activity:
+            continue
+        item = dict(row) if name else {k: row[k] for k in VOLUME_FIELDS if row.get(k) not in (None, "", [])}
+        if activity:
+            item["activity"] = activity
+        result.append(item)
+    return result
 
 
 def _deploy_options(args, ctx):
@@ -1073,9 +1116,11 @@ TOOLS = [
          execute=_route("POST", "/api/vm/delete"), role="admin"),
     # ---- volumes
     Tool("list_volumes", "List volumes", "read", READ,
-         "Every volume in a line each: size, use, health, copies and what uses it. Give name (the claim or the "
-         "Longhorn volume) for all of one volume's details.",
-         {"namespace": NS, "name": {"type": "string", "description": "One volume, for all its details"}}, run=_volumes),
+         "List usage, health and storage activity. Snapshot cleanup, rebuild and restore percentages are separate. "
+         "Use preview_host_restart for restart safety. Give a claim or Longhorn name for full details.",
+         {"namespace": NS, "name": {"type": "string", "description": "One volume, for all its details"},
+          "activity_only": {"type": "boolean", "description": "Only reported operations, queues or copy problems, with copy hosts and retries."}},
+         run=_volumes),
     Tool("list_snapshots", "List snapshots", "read", READ, "A volume's snapshots.",
          {"volume": {"type": "string", "description": "The Longhorn volume, as list_volumes gives it"}}, ["volume"],
          run=lambda args, ctx: call("GET", "/api/lh/snapshots", {"volume": _name(args.get("volume"), "volume")}, **_as(ctx))),

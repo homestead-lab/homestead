@@ -216,7 +216,7 @@ Tools come in three classes:
 | Tool | What it does | Scope | Class |
 |---|---|---|---|
 | `storage_forecast` | When each volume, disk and the pool is expected to fill | `read` | read |
-| `list_volumes` | Every volume in a line each: size, use, health, copies and what uses it | `read` | read |
+| `list_volumes` | Usage, health and separate snapshot cleanup, rebuild and restore progress. Set `activity_only` for operations and copy problems or supply `name` for full details. Copy retry counters are historical. Use `preview_host_restart` to check restart safety. | `read` | read |
 | `list_snapshots` | A volume's snapshots | `read` | read |
 | `list_backups` | Backups, of one volume or all | `read` | read |
 | `get_filesystem_freeze` | Whether Longhorn freezes filesystems for snapshots: the cluster setting, old-kernel hosts and each volume's choice | `read` | read |
