@@ -367,7 +367,7 @@ def blocking_jobs(ops, own_id=None):
         # review flags so opening it does not depend on that browser cache.
         jobs.append({"id": item["id"], "title": item.get("title") or item.get("kind", "Job"),
                      "kind": item.get("kind", ""), "status": item.get("status", "unknown"),
-                     "message": item.get("message", ""), "href": item.get("href", "/"),
+                     "message": ops.plain_message(item.get("message", "")), "href": item.get("href", "/"),
                      "recovery": bool(item.get("ref", {}).get("retain_resources")),
                      "closable": can_close_recovery(item),
                      **{key: bool(public.get(key)) for key in ("mutation_recovery", "power_recovery", "storage_recovery",

@@ -18,6 +18,7 @@ import homestead_cluster as CLUSTER
 import homestead_fetch as FETCH
 import homestead_components as COMPONENTS
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_operations as OPS
 import homestead_routes
 
@@ -116,7 +117,7 @@ def _upgrade_row(item):
                  else "failed" if condition and condition.get("status") == "False" and condition.get("reason")
                  else "waiting")
         steps.append({"key": key, "label": label, "state": state,
-                      "message": (condition or {}).get("message", "")[:200]})
+                      "message": LOG_VIEW.outside((condition or {}).get("message"), 200)})
     if completed.get("status") == "True":
         state = "succeeded"
     elif completed.get("status") == "False" and (completed.get("reason") or completed.get("message")):
@@ -128,13 +129,13 @@ def _upgrade_row(item):
     if state == "running" and current and current["state"] == "waiting":
         current["state"] = "running"
     nodes = [{"name": name, "state": (row or {}).get("state", ""), "reason": (row or {}).get("reason", ""),
-              "message": ((row or {}).get("message") or "")[:200]}
+              "message": LOG_VIEW.outside((row or {}).get("message"), 200)}
              for name, row in sorted((status.get("nodeStatuses") or {}).items())]
     done = sum(1 for step in steps if step["state"] == "done")
     return {"name": meta.get("name", ""), "version": spec.get("version", ""),
             "previous": status.get("previousVersion", ""), "started": meta.get("creationTimestamp", ""),
             "latest": (meta.get("labels") or {}).get("harvesterhci.io/latestUpgrade") == "true",
-            "state": state, "message": (completed.get("message") or "")[:300], "steps": steps,
+            "state": state, "message": LOG_VIEW.outside(completed.get("message"), 300), "steps": steps,
             "progress": 100 if state == "succeeded" else int(done * 100 / len(STEPS)), "nodes": nodes}
 
 

@@ -5,6 +5,7 @@ import urllib.error
 
 import homestead_addons as ADDONS
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_pod_resources as RESOURCES
 import homestead_storage_resize as RESIZE
 import homestead_names as NAMES
@@ -177,7 +178,7 @@ def import_backup(namespace, name, backup, source_volume, url, volume_mode, atte
     for obj in (content, snapshot):
         problem = ((obj.get("status") or {}).get("error") or {}).get("message")
         if problem:
-            raise ValueError(f"CSI restore snapshot failed: {problem}")
+            raise ValueError(f"CSI restore snapshot failed: {LOG_VIEW.outside(problem)}")
     return snapshot_name
 
 
@@ -190,7 +191,7 @@ def problem(pvc):
     if snapshot is None:
         # Removing import metadata after binding does not affect its disk.
         return "" if (pvc.get("status") or {}).get("phase") == "Bound" else "The restore snapshot no longer exists"
-    return (((snapshot.get("status") or {}).get("error") or {}).get("message") or "")
+    return LOG_VIEW.outside(((snapshot.get("status") or {}).get("error") or {}).get("message"))
 
 
 def finish_resize(pvc, cfg):

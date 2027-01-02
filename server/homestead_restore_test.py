@@ -34,8 +34,8 @@ import homestead_cancel_rerun as RERUN
 import homestead_cache as CACHE
 import homestead_kube as KUBE
 import homestead_lhcapacity as LHCAP
+import homestead_log_view as LOG_VIEW
 import homestead_operations as OPS
-import homestead_value_masks as MASKS
 
 KIND = "restore-test"
 EVERY = 30 * 86400
@@ -96,9 +96,12 @@ def _send(method, path, body=None):
 
 def last_result(annotations):
     try:
-        return json.loads((annotations or {}).get(names.key(RESULT)) or "null")
+        kept = json.loads((annotations or {}).get(names.key(RESULT)) or "null")
     except ValueError:
         return None
+    if isinstance(kept, dict) and kept.get("message"):      # one an earlier version kept
+        kept["message"] = _shown(kept["message"])
+    return kept
 
 
 def plan(ns, dep, backups_of=None):
@@ -299,7 +302,7 @@ def _waiting(pod):
         waiting = (status.get("state") or {}).get("waiting") or {}
         if waiting.get("reason") in ("CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError",
                                      "CreateContainerError"):
-            return f"{status.get('name')}: {waiting['reason']}" + (f" - {MASKS.cut(waiting['message'], 140)}" if waiting.get("message") else "")
+            return f"{status.get('name')}: {waiting['reason']}" + (f" - {LOG_VIEW.outside(waiting['message'], 140)}" if waiting.get("message") else "")
     for condition in ((pod or {}).get("status") or {}).get("conditions") or []:
         if condition.get("type") == "PodScheduled" and condition.get("status") == "False":
             return condition.get("message") or "it could not be scheduled"
@@ -314,10 +317,9 @@ def resolve(item, checkpoint, now=None):
 
 def _shown(text):
     """A message as it is shown and kept. It quotes Kubernetes, Longhorn and
-    the copy's own answers, which can hold an address, so any address in it
-    has its login masked, for every role, as other job messages do (_said).
-    Masking twice changes nothing."""
-    return MASKS.strip_url_secrets(str(text))
+    the copy's own answers, so the passwords and tokens in it are hidden, for
+    every role, as in other job messages. Hiding twice changes nothing."""
+    return LOG_VIEW.outside(text)
 
 
 def _resolve(item, checkpoint, now=None):
@@ -370,7 +372,7 @@ def _resolve(item, checkpoint, now=None):
                     return _finish(item, to, False, f"the backup of {row['claim']} could not be restored: {made.get('message') or 'restores are not supported here'}")
             except ValueError as error:
                 if "already exists" not in str(error):
-                    return _finish(item, to, False, f"the backup of {row['claim']} could not be restored: {MASKS.cut(str(error), 160)}")
+                    return _finish(item, to, False, f"the backup of {row['claim']} could not be restored: {LOG_VIEW.outside(error, 160)}")
         # The backup too: a restore Longhorn finished on fewer copies ends only for its own backup.
         states = [restore_status({"ref": {"namespace": ns, "name": r["restored"], "backup": r["backup"]}})
                   for r in ref["rows"]]
@@ -451,21 +453,21 @@ def _make_copy(item, ns, dep):
                 return f"Kubernetes refused the test's {what}: {_said(error)}", True
             return f"the test's {what} could not be made yet: {_said(error)}", False
         except (KeyError, TypeError) as error:      # the app's spec is not what a copy can be built from
-            return MASKS.cut(f"the test's {what} could not be built from the app ({type(error).__name__}: {error})", 200), True
+            return LOG_VIEW.outside(f"the test's {what} could not be built from the app ({type(error).__name__}: {error})", 200), True
         except (OSError, ValueError) as error:      # no answer, a timeout, a reply that was not JSON
-            return f"the test's {what} could not be made yet: {MASKS.cut(str(error), 160) or type(error).__name__}", False
+            return f"the test's {what} could not be made yet: {LOG_VIEW.outside(error, 160) or type(error).__name__}", False
     return "", False
 
 
 def _said(error):
     """Kubernetes' own reason for refusing a write, or the HTTP status. An
     admission policy's or webhook's message can quote the copy's fields, so
-    any address in it has its credentials masked before it is shown or kept."""
+    the passwords and tokens in it are hidden before it is shown or kept."""
     try:
         said = json.loads(error.read() or b"{}").get("message") or str(error)
     except Exception:
         said = str(error)
-    return MASKS.strip_url_secrets(str(said))[:200]
+    return LOG_VIEW.outside(said, 200)
 
 
 def _not_made(item, to, why, final, now):
@@ -493,7 +495,7 @@ def _remove_made(item, saved=False):
             else:
                 _send("DELETE", path)
         except Exception as error:
-            left.append(_shown(f"{path.rsplit('/', 1)[-1]} ({MASKS.cut(str(error), 60)})"))
+            left.append(_shown(f"{path.rsplit('/', 1)[-1]} ({LOG_VIEW.outside(error, 60)})"))
     return left
 
 

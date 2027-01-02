@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import homestead_capacity_review as REVIEW
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_operations as OPS
 import homestead_whole_copy as WHOLE
 
@@ -98,7 +99,7 @@ def observation():
         stage = us.get("state") if same else None
         nodes.append({"node": node, "state": info.get("state", "pending"),
                       "stage": stage or info.get("state", "pending"),
-                      "error": (us.get("errorMsg") or us.get("abortReason") if same else "") or info.get("errorMsg", ""),
+                      "error": LOG_VIEW.outside((us.get("errorMsg") or us.get("abortReason") if same else "") or info.get("errorMsg")),
                       "retries": info.get("retryCount", 0)})
     active = bool(state.get("currentNode") or any(n["state"] == "in-progress" for n in nodes)
                   or any(u.get("status", {}).get("state") in ("relocating-engines", "waiting-for-source-im", "restoring-engines", "waiting-for-healthy-volumes")

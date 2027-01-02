@@ -94,6 +94,17 @@ NUMBER = re.compile(r"_?[0-9]{1,4}$")
 STATE = re.compile(r"(?i)true|false|null|none|nil|undefined|yes|no|on|off|enabled|disabled|unset|empty|missing"
                    r"|invalid|expired|required|optional|[01]")
 NOT_SO = re.compile(r"(?i)not (?:found|set|valid|given|provided|configured|available|required|allowed|present)(?![A-Za-z0-9_-])")
+# A value homestead_alerts' rules hid before these are asked.
+HID = re.compile(r"(?:<(?:hidden|address)>)+(?: …)?")
+# What a pod waits for, after a name such as "auth:" (homestead_alerts.FATAL_WAITS).
+WAITS = re.compile(r"ImagePullBackOff|ErrImagePull|CrashLoopBackOff|CreateContainer(?:Config)?Error|RunContainerError"
+                   r"|InvalidImageName|OOMKilled")
+# Kubernetes' words for a field it refused. They stay shown; the value some of
+# them repeat (the first group) is what is hidden.
+FIELD_ERROR = re.compile(r"(?:(?:Invalid|Unsupported|Duplicate) value|Not found)(: )"
+                         r"|(?:Required value|Forbidden:|Too long:|Too many:|Internal error:)(?= |$)")
+# After the host of an address, its port: http://app-secret:8080/health.
+PORT = re.compile(r""":[0-9]{1,5}(?=[/?#\s"',;)\]]|[.:]?(?:\s|$))""")
 WAY_IN = re.compile(r"(?i)basic|digest|bearer|plain|login|cram-md5|ntlm|oauth2?|oidc|ldap|saml|forward|local|external"
                     r"|anonymous|trust|md5|scram(?:-sha-256)?|auto|headers?|allow|deny|want|ok|failed|success")
 WEB = re.compile(r"(?i)https?://[^\s,;]+")
@@ -256,12 +267,13 @@ def _ordinary(name, value, line="", at=0):
     """Whether a value is a word for a state, no password (STATE), also one
     of several words that starts at line[at] without quotes (NOT_SO)."""
     kind = NUMBER.sub("", name[-128:].strip("-.")).lower()
-    return bool(STATE.fullmatch(value) or NOT_SO.fullmatch(value) or (line and NOT_SO.match(line, at))
+    return bool(STATE.fullmatch(value) or HID.fullmatch(value) or WAITS.fullmatch(value)
+                or NOT_SO.fullmatch(value) or (line and NOT_SO.match(line, at))
                 or (kind.endswith("auth") and (WAY_IN.fullmatch(value) or WEB.fullmatch(value)))
                 or (kind.endswith("pin") and BOARD_PIN.fullmatch(value)))
 
 
-def _value(line, at):
+def value_at(line, at):
     """(start, end) of the value from line[at] on, a quoted one without its
     quotes, a map or list whole. One that is not closed runs to the line's end."""
     quote = OPENING.match(line, at)
@@ -295,26 +307,42 @@ def _apart(line, start, end, name):
     return found.end() if found else None
 
 
+def host(text, start, end):
+    """Whether text[start:end] is the host of an address that gives its port:
+    an app's name there is no name of a password, and the port no value."""
+    return text.endswith("://", 0, start) and PORT.match(text, end) is not None
+
+
 def _keys(line):
-    out, done = [], 0
+    """The values that stand after a key naming a secret. Names are looked for
+    again from the start of a value: it can be a name itself, with its own
+    value behind it ("web-auth: --db-password x", for an app of that name)."""
+    out, done, covered, again = [], 0, 0, 0
     while found := HINT.search(line, done):
         # The key's end first, and once for each key: linear in the line.
         end = KEY_CHARS.match(line, found.end()).end()
         start, done = max(done, _key_start(line, found.start())), end
         name = line[start:end]
-        if not names_a_secret(name):
+        if not names_a_secret(name) or host(line, start, end):
             continue
         if line[end:end + 1] == ">" and line[start - 1:start] in ("<", ":"):      # <password>x</password>
             close = line.find("<", end)
             first, end = end + 1, len(line) if close < 0 else close
             if end > first and not _ordinary(name, line[first:end]):
                 out.append((first, end))
+                covered = max(covered, end)
             done = end
             continue
         begin = _apart(line, start, end, name)
         if begin is None:
             continue
-        first, end = _value(line, begin)
+        refused = FIELD_ERROR.match(line, begin)
+        if refused:
+            done = refused.end()
+            if not refused.group(1):
+                continue
+            begin = refused.end()
+        first, end = value_at(line, begin)
         word, scheme = name.lower(), line[first:end].split(" ", 1)[0].lower()
         if word.endswith("cookie") and first == begin:
             end = len(line)                  # Cookie: a=x; b=y
@@ -325,13 +353,21 @@ def _keys(line):
             elif value < end:                # quoted, scheme and all
                 first = value
             else:
-                first, end = _value(line, value)
+                first, end = value_at(line, value)
         elif word.endswith("authorization") and first == begin:
             end = len(line)                  # a scheme of several parts
         if end > first and line[first:end] != HIDDEN and \
                 not _ordinary(name, line[first:end], line if first == begin else "", first):
+            again += end - first if first < covered else 0
+            if again > LINE_MAX:
+                end = len(line)              # names within names: a bound on the work, and none of it shown
             out.append((first, end))
-        done = max(end, begin)
+            covered = max(covered, end)
+            if covered == len(line):
+                break
+            done = first
+        else:
+            done = max(end, begin)
     return out
 
 
@@ -341,7 +377,7 @@ def _variables(line):
     for found in NAME_VALUE.finditer(line):
         # One inside a value already taken is hidden with it.
         if found.start() >= done and names_a_secret(found.group(1)):
-            start, done = _value(line, found.end())
+            start, done = value_at(line, found.end())
             out.append((start, done, found.group(1)))
     out += [(*found.span(1), found.group(2)) for found in VALUE_NAME.finditer(line) if names_a_secret(found.group(2))]
     return [(start, end) for start, end, name in out if not _ordinary(name, line[start:end])]
@@ -360,14 +396,27 @@ def _tokens(line):
     return out
 
 
+def spans(line):
+    """What every rule but the one for addresses hides of a line."""
+    low = line.lower()
+    keys = _has(low, KEY_MARKS)
+    out = _keys(line) if keys else []
+    if keys and "value" in low:
+        out += _variables(line)
+    if _has(low, TOKEN_MARKS):
+        out += _tokens(line)
+        if "curl" in low:
+            out += [found.span(1) for found in CURL_USER.finditer(line)]
+    return out
+
+
 def _replace(line, spans):
     out, done = [], 0
     for start, end in sorted(spans):
-        if start < done:
-            start = done
-        if end <= start:
+        if end <= done:
             continue
-        out += [line[done:start], HIDDEN]
+        if start > done or not out:          # values that touch or overlap are one
+            out += [line[done:start], HIDDEN]
         done = end
     return "".join(out) + line[done:]
 
@@ -434,16 +483,9 @@ def _hide(body, low):
         body = blocks(body)
     if _has(low, ADDRESS_MARKS):
         body = _addresses(body, low)
-    keys = _has(low, KEY_MARKS)
-    spans = _keys(body) if keys else []
-    if keys and "value" in low:
-        spans += _variables(body)
-    if _has(low, TOKEN_MARKS):
-        spans += _tokens(body)
-        if "curl" in low:
-            spans += [found.span(1) for found in CURL_USER.finditer(body)]
-    if spans:
-        body = _replace(body, spans)
+    found = spans(body)
+    if found:
+        body = _replace(body, found)
     if body.count("@") > body.count(HIDDEN + "@"):
         body = MASKS.WORD.sub(lambda found: _login_word(found.group(0)) if "@" in found.group(0) else found.group(0), body)
     return body
@@ -492,6 +534,23 @@ def message(said, length):
     """What Kubernetes says of an object, hidden by the same rule and then
     cut to length: for the lists that are read once for every role."""
     return str(text(str(said or "")))[:length]
+
+
+def outside(said, length=None):
+    """What something other than Homestead said of a job, a disk or a backup,
+    as everyone reads it, whatever their role, and as it is kept and sent:
+    by the same rule, and then cut to length, never inside an address."""
+    shown = named("", str(said or ""))
+    return shown if length is None else MASKS.cut(shown, length)
+
+
+def everywhere(said):
+    """A copy of an answer with every text in it by the rule of outside()."""
+    if isinstance(said, dict):
+        return {name: everywhere(value) for name, value in said.items()}
+    if isinstance(said, (list, tuple)):
+        return [everywhere(value) for value in said]
+    return outside(said) if isinstance(said, str) else said
 
 
 def cut(said, length):

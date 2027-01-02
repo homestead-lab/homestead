@@ -362,12 +362,12 @@ class EachRule(unittest.TestCase):
     # name: (what runs it, the patterns it uses, shapes that are repeated to fill a line)
     RULES = {
         "keys": (lambda r, t: r._keys(t), "HINT LAST CAMEL VARIABLE KEY_CHAR KEY_CHARS SEPARATOR BLANKS AFTER_FLAG SPACED_QUOTE "
-                 "OPENING STRUCTURE VALUE_END NUMBER STATE NOT_SO WAY_IN WEB BOARD_PIN PASSWORD",
-                 ["password", "password=", "password={", "password={ ", "password=[", 'password={"', 'password="', "password='",
+                 "OPENING STRUCTURE VALUE_END NUMBER STATE HID WAITS FIELD_ERROR PORT NOT_SO WAY_IN WEB BOARD_PIN PASSWORD",
+                 ["password", "password=", "web-auth: my-token: ", "a://auth:80/", "a://auth:80", "password={", "password={ ", "password=[", 'password={"', 'password="', "password='",
                   'password=\\"', 'password={\\"', "password={\\", '{"password":{"a":', "pass-", "password=)", "password= ",
                   "password =", "--password ", '--password "', '"--password",', "--password\\", "password,", "password=,",
                   "password=a,b", "password=;a", "<password>", "<password>x", "token: bearer ", "authorization: digest ",
-                  "authorization={", "cookie", "password=not ", "password not", "auth: basic ", "x_auth=http://", "x_auth=http://a", "PIN=gpio", "pin1", "key\\\\"]),
+                  "authorization={", "cookie", "password=not ", "password not", "password: Not found: ", "password: <hidden>", "auth: basic ", "x_auth=http://", "x_auth=http://a", "PIN=gpio", "pin1", "key\\\\"]),
         "variables": (lambda r, t: r._variables(t), "NAME_VALUE VALUE_NAME",
                       ["name=password value={ ", "name=password value=[ ", 'name=password value="', "name=password value=x ",
                        'name=password value={"', 'name=password value={\\"', '"value":"', '"value":"x",', '"value":"x","name":',
