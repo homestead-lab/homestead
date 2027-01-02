@@ -4,6 +4,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import server
+import homestead_response_headers as RESPONSE_HEADERS
 import homestead_static as STATIC
 import subset_fonts
 
@@ -23,7 +24,7 @@ class BundledFontTests(unittest.TestCase):
         self.assertEqual([], outside)
 
     def test_the_policy_allows_fonts_and_styles_from_here_only(self):
-        policy = dict(part.split(" ", 1) for part in server.CSP.split("; "))
+        policy = dict(part.split(" ", 1) for part in RESPONSE_HEADERS.POLICY.split("; "))
         self.assertEqual("'self' data:", policy["font-src"])
         self.assertEqual("'self' 'unsafe-inline'", policy["style-src"])
 
