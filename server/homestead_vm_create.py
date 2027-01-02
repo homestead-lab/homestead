@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.parse
 import homestead_kube as KUBE
+import homestead_log_view as LOG_VIEW
 import homestead_names as NAMES
 import homestead_value_masks as MASKS
 import homestead_hvimage as HVIMAGE
@@ -181,7 +182,7 @@ def list_vm_disks():
                     "capacity": request.get("storage", ""),
                     "storage_class": (spec.get("storage", {}) or {}).get("storageClassName", ""),
                     "access_modes": (spec.get("storage", {}) or {}).get("accessModes", []),
-                    "message": MASKS.strip_url_secrets(MASKS.cut(messages[0], 300)) if messages else "",
+                    "message": MASKS.strip_url_secrets(LOG_VIEW.cut(messages[0], 300)) if messages else "",
                     "in_use": bool(used_by), "used_by": used_by})
     return sorted(out, key=lambda row: (row["namespace"], row["name"]))
 
@@ -208,7 +209,7 @@ def list_vm_images(raw=False):
                          "progress": status.get("progress", 0),
                          "ready": imported.get("status") == "True",
                          "failed": imported.get("status") == "False" and imported.get("reason") == "ImportFailed",
-                         "message": MASKS.strip_url_secrets(MASKS.cut(MASKS.squeeze(imported.get("message") or ""), 240)),
+                         "message": MASKS.strip_url_secrets(LOG_VIEW.cut(MASKS.squeeze(imported.get("message") or ""), 240)),
                          # Where it came from and when, so the image store
                          # knows one of its own when it finds it.
                          # Its address keeps no credential (raw: the image store, matching its own).
@@ -295,7 +296,7 @@ def vm_image_cache():
                      "size_mb": round(size / 1024 ** 2, 1),
                      "virtual_size_gb": round(int(status.get("virtualSize", 0) or 0) / 1024 ** 3, 1),
                      "state": state, "progress": int(status.get("progress", 0) or 0),
-                     "message": MASKS.strip_url_secrets(MASKS.cut(MASKS.squeeze(imported.get("message") or ""), 240)),
+                     "message": MASKS.strip_url_secrets(LOG_VIEW.cut(MASKS.squeeze(imported.get("message") or ""), 240)),
                      "storage_class": klass, "nodes": nodes, "copies": len(nodes),
                      "disks": sorted(disks), "used_by": sorted(used_by),
                      "deleting": bool(meta.get("deletionTimestamp"))})

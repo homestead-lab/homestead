@@ -34,7 +34,8 @@ search or a try matches the text as shown. The log alerts themselves (the
 leader's rounds) match the text as written: they hold counts, never lines.
 
 The Edit form and the history of changes show such a role an app's settings
-by the same rule: form() and changes().
+by the same rule: form() and changes(). So does an object in Resources
+(homestead_resource_view).
 
 What Kubernetes says of a pod, a volume or an app (message()) often ends
 with what the app printed. Those lists are read once for everyone, so it is
@@ -166,6 +167,7 @@ NOT_PLAIN = ("hook", "service", "push", "notify", "ntfy", "gotify", "apprise", "
 # quote at a word's edge.
 JSON_AFTER = re.compile(r"((?:[^ \t{\[]+[ \t]+)?)[{\[]")
 QUOTE_EDGE = re.compile(r'(?:(?<=[ \t])|^)"|"(?=[ \t]|$)')
+PROGRAM = 200                      # characters of a program's path that are looked at
 # A variable's field in the history of changes, and what it says there that
 # is no value (homestead_changes).
 ENV_FIELD = re.compile(r"(?:^|: )env (.+)$")
@@ -179,6 +181,7 @@ KEY_HIDDEN = f"{HIDDEN} (private key)"
 # escaped character can stand in an address there, whose JSON is cut too.
 LINE_MAX = 64 * 1024
 CUT_HERE = f"{HIDDEN} (line cut here: too long to show whole)"
+WORDS = re.compile(r"\w+")
 ESCAPED = re.compile(r"\\u00([2-7][0-9a-fA-F])")
 CUT_VALUE = re.compile(r'"value"[ \t]*:[ \t]*"(?:[^"\\]|\\.)*(?:"[ \t]*,?[ \t]*(?:"(?:name|key)"?[ \t]*:?[ \t]*'
                        r'(?:"[A-Za-z0-9_.-]*)?)?|\\?)$')
@@ -491,6 +494,41 @@ def message(said, length):
     return str(text(str(said or "")))[:length]
 
 
+def cut(said, length):
+    """A message shortened to length characters as MASKS.cut() does it, and
+    never inside a password or token: one that would be cut is left out
+    with its word. So who reads it hidden after the cut reads no more than
+    if it was hidden first, and a list kept for every role can be cut."""
+    said = str(said or "")
+    if len(said) > length:
+        said = COLOUR.sub("", said)          # line() drops them where it hides
+    kept = MASKS.cut(said, length)
+    if len(said) <= length:
+        return kept
+    head = JSON_AFTER.match(said)
+    if head and _json(said[head.end(1):]):
+        return _cut_json(said, length)
+    whole, body, mark = named("", said), kept.removesuffix("…"), kept[len(kept.removesuffix("…")):]
+    while body.strip() and not whole.startswith(named("", body)):
+        body = body.rstrip()
+        body = body[:len(body) - len(body.split()[-1])]
+        mark = "…"
+    return body + mark if body.strip() else whole[:length]
+
+
+def _cut_json(said, length):
+    """cut() for a JSON object, which is not one once cut and is hidden as
+    any line then: the longest start of it in which no word shows that is
+    hidden in the whole of it."""
+    whole, body = named("", said), said[:length]
+    whole += json.dumps(whole)               # its words as said may write them: \u00e9
+    for word in reversed([found.span() for found in WORDS.finditer(said) if found.start() < length]):
+        if said[slice(*word)] in whole and all(shown in whole for shown in WORDS.findall(named("", body))):
+            break
+        body = said[:word[0]]
+    return body if len(body) == length else body + "…"
+
+
 def viewed(log, name):
     """text() for the Logs view: a log named name, hidden newest line first
     for VIEW_SECONDS at most. A cut shows the newest lines and says so."""
@@ -589,9 +627,17 @@ def variable(name, value):
     return ENVSEC.MASK if secret else named(str(name), value)
 
 
-def arguments(given):
-    """A command and its arguments on one line, as such a role reads them.
-    Each is known whole here, so a value with spaces in it is hidden whole."""
+def header(name, value):
+    """variable() for an HTTP header, whose name also counts as it does in
+    a log line (Authorization: x, Cookie: x)."""
+    shown = variable(name, value)
+    return shown if named("", f"{name}: {value}") == f"{name}: {shown}" else ENVSEC.MASK
+
+
+def _by_argument(given):
+    """A command and its arguments, the value of each that is named as a
+    password hidden. Each is known whole here, so one with spaces in it is
+    hidden whole."""
     out, follows = [], False
     for said in map(str, given):
         key, equals, value = said.partition("=")
@@ -601,7 +647,22 @@ def arguments(given):
             said = f"{key}={HIDDEN}"
         follows = said.startswith("--") and bool(KEY_CHARS.fullmatch(said)) and names_a_secret(said)
         out.append(said)
-    return text(blocks(MASKS.strip_url_secrets(" ".join(out))))
+    return out
+
+
+def arguments(given):
+    """A command and its arguments on one line, as such a role reads them."""
+    return named("", " ".join(_by_argument(given)))
+
+
+def argument_list(given):
+    """arguments() that stay a list. One that is hidden only for what stands
+    before it, or for the program (curl -u user:pass), is hidden whole."""
+    known = _by_argument(given)
+    out = [named("", said) for said in known]
+    program = given[0] if given and len(given[0]) <= PROGRAM else ""
+    return out[:1] + [said if named("", f"{program} {before} {own}").endswith(f" {said}") else HIDDEN
+                      for before, own, said in zip(known, known[1:], out[1:])]
 
 
 def form(payload, deployment):
